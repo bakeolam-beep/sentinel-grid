@@ -19,6 +19,7 @@ def _setup_db(db_file: Path):
 def test_repeated_client_id_creates_one_signal(tmp_path, monkeypatch):
     db_file = tmp_path / "test.db"
     _setup_db(db_file)
+    monkeypatch.setenv("SENTINEL_WORKER_ENABLED", "0")
     monkeypatch.setenv("SENTINEL_DB_PATH", str(db_file))
 
     with TestClient(app) as client:
@@ -58,6 +59,7 @@ def test_repeated_client_id_creates_one_signal(tmp_path, monkeypatch):
 def test_rejects_empty_text(tmp_path, monkeypatch):
     db_file = tmp_path / "test.db"
     _setup_db(db_file)
+    monkeypatch.setenv("SENTINEL_WORKER_ENABLED", "0")
     monkeypatch.setenv("SENTINEL_DB_PATH", str(db_file))
 
     with TestClient(app) as client:
