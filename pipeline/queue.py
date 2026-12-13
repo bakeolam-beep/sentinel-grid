@@ -11,6 +11,8 @@ def enqueue(conn, *, source_id, source_type, external_id, text,
             language="und", lat=None, lon=None, geo_precision=None,
             published_at=None, raw_payload=None) -> tuple[bool, str]:
     signal_id = str(uuid.uuid4())
+    if published_at is None:
+        published_at = now_iso()
     try:
         conn.execute(
             "INSERT INTO signals (signal_id, source_id, source_type, external_id, text, "
