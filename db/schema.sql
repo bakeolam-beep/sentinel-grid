@@ -34,6 +34,10 @@ CREATE TABLE IF NOT EXISTS signals (
                  CHECK (status IN ('pending','claimed','done','failed','dead')),
   attempts       INTEGER NOT NULL DEFAULT 0,
   last_error     TEXT,
+  h3_r7               TEXT,
+  h3_r8               TEXT,
+  category            TEXT,
+  category_confidence REAL,
   raw_payload    TEXT,
   UNIQUE (source_id, external_id)
 ) STRICT;
@@ -145,3 +149,12 @@ CREATE TABLE IF NOT EXISTS audit_log (
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS idx_audit_target ON audit_log(target, at DESC);
+
+CREATE TABLE IF NOT EXISTS geocode_cache (
+  query      TEXT PRIMARY KEY,
+  lat        REAL NOT NULL,
+  lon        REAL NOT NULL,
+  precision  TEXT NOT NULL CHECK (precision IN ('exact','street','area')),
+  cached_at  TEXT NOT NULL
+) STRICT;
+

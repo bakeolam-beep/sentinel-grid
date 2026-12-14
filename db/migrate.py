@@ -20,18 +20,36 @@ EXPECTED_TABLES = [
     "alerts",
     "outbox",
     "audit_log",
+    "geocode_cache",
 ]
+
+
+def ensure_column(conn, table, column, column_type) -> bool:
+    cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    if column in cols:
+        return False
+    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {column_type}")
+    return True
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def main():
     try:
         DB_PATH.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(DB_PATH, isolation_level=None)
+        conn.row_factory = sqlite3.Row
         try:
             conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+            ensure_column(conn, "signals", "h3_r7", "TEXT")
+            ensure_column(conn, "signals", "h3_r8", "TEXT")
+            ensure_column(conn, "signals", "category", "TEXT")
+            ensure_column(conn, "signals", "category_confidence", "REAL")
             conn.execute(
-                "INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (1, ?)",
-                (datetime.now(timezone.utc).isoformat(timespec="seconds"),),
+                "INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (2, ?)",
+                (now_iso(),),
             )
             rows = conn.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
@@ -41,10 +59,10 @@ def main():
             if missing:
                 print(f"ERROR: missing tables: {missing}", file=sys.stderr)
                 return 1
-            version = conn.execute("SELECT version FROM schema_version").fetchone()
-            version_num = version[0] if version else None
+            row = conn.execute("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1").fetchone()
+            version_num = row["version"] if row else None
             print(f"OK: {DB_PATH}")
-            print(f"TABLES: {len(EXPECTED_TABLES)} (11 expected)")
+            print(f"TABLES: {len(EXPECTED_TABLES)} (12 expected)")
             print(f"VERSION: {version_num}")
             return 0
         finally:
