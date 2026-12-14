@@ -4,7 +4,6 @@ from pathlib import Path
 
 from db import connection
 from pipeline.worker import run_once, startup_recovery
-from pipeline.process import process_signal
 from pipeline import queue
 
 SCHEMA_PATH = Path(__file__).resolve().parent.parent / "db" / "schema.sql"
@@ -31,6 +30,10 @@ async def stub(conn, signal):
     return None
 
 
+async def _raising(conn, signal):
+    raise RuntimeError("intentional test failure")
+
+
 def test_run_once_marks_signal_done(tmp_path):
     db_file = tmp_path / "test.db"; _setup_db(db_file); c = connection.connect(str(db_file))
     try:
@@ -52,8 +55,8 @@ def test_run_once_returns_false_when_empty(tmp_path):
 def test_run_once_marks_failed_on_processor_exception(tmp_path):
     db_file = tmp_path / "test.db"; _setup_db(db_file); c = connection.connect(str(db_file))
     try:
-        sid = _enqueue(db_file, "abc", "FORCE_FAIL here")
-        assert asyncio.run(run_once(c, process_signal)) is True
+        sid = _enqueue(db_file, "abc", "hello")
+        assert asyncio.run(run_once(c, _raising)) is True
         row = c.execute("SELECT status, attempts, last_error FROM signals WHERE signal_id=?", (sid,)).fetchone()
         assert row[0] == "failed" and row[1] == 1 and row[2] is not None
     finally:
