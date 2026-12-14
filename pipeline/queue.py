@@ -1,6 +1,6 @@
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 
 def now_iso() -> str:
@@ -38,7 +38,8 @@ def claim_one(conn) -> sqlite3.Row | None:
             "AND attempts < 5 ORDER BY ingested_at LIMIT 1"
         ).fetchone()
         if row is not None:
-            conn.execute("UPDATE signals SET status='claimed' WHERE signal_id=?", (row["signal_id"],))
+            conn.execute("UPDATE signals SET status='claimed', claimed_at=? WHERE signal_id=?",
+                         (now_iso(), row["signal_id"]))
         conn.execute("COMMIT")
         return row
     except Exception:
@@ -74,3 +75,15 @@ def count_by_status(conn) -> dict[str, int]:
     return {row["status"]: row["count(*)"] for row in conn.execute(
         "SELECT status, count(*) FROM signals GROUP BY status"
     ).fetchall()}
+
+
+def sweep_stale_claims(conn, older_than_minutes: int = 30) -> int:
+    conn.execute("BEGIN IMMEDIATE")
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=older_than_minutes)).isoformat(timespec="seconds")
+    cur = conn.execute(
+        "UPDATE signals SET status='pending' "
+        "WHERE status='claimed' AND claimed_at < ?",
+        (cutoff,),
+    )
+    conn.execute("COMMIT")
+    return cur.rowcount

@@ -17,6 +17,16 @@ KEYWORD_RULES: dict[str, dict[str, list[str]]] = {
         "health":   ["outbreak", "epidemic", "disease", "quarantine", "public health",
                      "hospital emergency"],
     },
+    "es": {
+        "fire":     ["fuego", "incendio", "llama", "llamas", "humo", "quema"],
+        "accident": ["accidente", "choque", "colisión", "colision", "vuelco"],
+        "security": ["disparo", "tiroteo", "robo", "asalto", "secuestro", "arma"],
+        "protest":  ["protesta", "manifestación", "manifestacion", "marcha", "huelga", "disturbios"],
+        "utility":  ["apagón", "apagon", "corte de luz", "fuga de gas", "sin agua"],
+        "flood":    ["inundación", "inundacion", "desbordamiento", "crecida"],
+        "weather":  ["tormenta", "huracán", "huracan", "tornado", "ciclón", "ciclon", "nevada"],
+        "health":   ["brote", "epidemia", "cuarentena", "enfermedad", "salud pública"],
+    },
 }
 
 DEFAULT_CATEGORY = "other"

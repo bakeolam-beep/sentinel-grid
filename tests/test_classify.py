@@ -78,3 +78,19 @@ def test_classify_basis_records_runner_up():
 def test_classify_unknown_language_basis_uses_en():
     category, confidence, basis = classify("fire", language="xx")
     assert basis["language_used"] == "en"
+
+
+def test_classify_spanish_fire():
+    category, confidence, basis = classify("Gran incendio en el mercado", "es")
+    assert (category, confidence) == ("fire", 0.5)
+    _basis_asserts(basis, category, confidence)
+
+
+def test_classify_spanish_uses_es_rules():
+    assert classify("fuego", "es")[:2] == ("fire", 0.5)
+    assert classify("fuego", "en")[:2] == ("other", 0.0)
+
+
+def test_classify_spanish_unknown_language_fallback_changes_behavior():
+    assert classify("fuego", "xx")[:2] == ("other", 0.0)
+    assert classify("fuego", "es")[:2] == ("fire", 0.5)

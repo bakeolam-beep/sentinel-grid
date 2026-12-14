@@ -3,15 +3,18 @@ import contextlib
 import os
 import sqlite3
 from pathlib import Path
+from typing import Optional
 
-import uvicorn
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 from db import connection
 from ingest import report as report_mod
-from pipeline.worker import loop, startup_recovery
+from pipeline.worker import loop, startup_recovery, acquire_worker_lock, release_worker_lock
 from pipeline.process import process_signal
+from app.error_handlers import request_validation_exception_handler
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = ROOT / "data" / "sentinel.db"
@@ -19,6 +22,14 @@ DEFAULT_DB_PATH = ROOT / "data" / "sentinel.db"
 
 def db_path() -> Path:
     return Path(os.environ.get("SENTINEL_DB_PATH", str(DEFAULT_DB_PATH)))
+
+
+class ReportPayload(BaseModel):
+    client_id: str
+    text: str
+    language: Optional[str] = None
+    lat: Optional[float] = Field(default=None, allow_inf_nan=False)
+    lon: Optional[float] = Field(default=None, allow_inf_nan=False)
 
 
 @contextlib.asynccontextmanager
@@ -36,6 +47,9 @@ async def lifespan(app: FastAPI):
         conn.close()
     if os.environ.get("SENTINEL_WORKER_ENABLED", "1") == "1":
         worker_conn = connection.connect(str(db_path()))
+        if not acquire_worker_lock(worker_conn):
+            raise RuntimeError("Another worker is running (check worker_lock table). "
+                               "Stop the other instance, then restart.")
         recovered = startup_recovery(worker_conn)
         print(f"worker: recovered {recovered} claimed signals to pending")
         stop = asyncio.Event()
@@ -53,10 +67,19 @@ async def lifespan(app: FastAPI):
         except asyncio.TimeoutError:
             worker_task.cancel()
     if worker_conn is not None:
+        try:
+            release_worker_lock(worker_conn)
+        except Exception:
+            pass
         worker_conn.close()
 
 
 app = FastAPI(lifespan=lifespan)
+
+app.add_exception_handler(
+    RequestValidationError,
+    request_validation_exception_handler,
+)
 
 
 @app.get("/health")
@@ -73,11 +96,14 @@ def health():
 
 
 @app.post("/v1/reports")
-def post_report(payload: dict):
+def post_report(payload: ReportPayload):
+    if (payload.lat is not None) != (payload.lon is not None):
+        return JSONResponse(status_code=400, content={"code": "invalid_payload",
+                          "message": "lat and lon must both be provided or both be null"})
     try:
         conn = connection.connect(str(db_path()))
         try:
-            inserted, signal_id = report_mod.ingest(conn, payload)
+            inserted, signal_id = report_mod.ingest(conn, payload.model_dump(), language=payload.language)
         finally:
             conn.close()
     except ValueError as exc:
