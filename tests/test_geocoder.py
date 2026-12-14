@@ -1,0 +1,134 @@
+import asyncio
+import sqlite3
+from pathlib import Path
+
+import httpx
+import pytest
+
+from ingest.geocoder import _precision_from_type, geocode
+
+SCHEMA_PATH = Path(__file__).resolve().parent.parent / "db" / "schema.sql"
+
+
+class FakeResp:
+    def __init__(self, data):
+        self._data = data
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self._data
+
+
+def _conn():
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+    return conn
+
+
+def test_geocode_empty_query_returns_none():
+    conn = _conn()
+    try:
+        assert asyncio.run(geocode(conn, "")) is None
+    finally:
+        conn.close()
+
+
+def test_geocode_whitespace_query_returns_none():
+    conn = _conn()
+    try:
+        assert asyncio.run(geocode(conn, "   ")) is None
+    finally:
+        conn.close()
+
+
+def test_geocode_cache_hit_skips_http(monkeypatch):
+    async def fake_get(self, url, params=None, headers=None):
+        raise AssertionError("http should not be called on cache hit")
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    conn = _conn()
+    try:
+        conn.execute(
+            "INSERT INTO geocode_cache (query, lat, lon, precision, cached_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("lagos", 6.5244, 3.3792, "area", "2026-01-01T00:00:00"),
+        )
+        conn.commit()
+        result = asyncio.run(geocode(conn, "Lagos"))
+        assert result == {"lat": 6.5244, "lon": 3.3792, "precision": "area", "display_name": ""}
+    finally:
+        conn.close()
+
+
+def test_geocode_cache_miss_calls_http_and_caches(monkeypatch):
+    async def fake_get(self, url, params=None, headers=None):
+        return FakeResp({
+            "features": [{
+                "geometry": {"coordinates": [3.3792, 6.5244]},
+                "properties": {
+                    "type": "house",
+                    "name": "Lekki Market",
+                    "city": "Lagos",
+                    "country": "Nigeria",
+                },
+            }],
+        })
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    conn = _conn()
+    try:
+        result = asyncio.run(geocode(conn, "Lekki Market"))
+        assert result["lat"] == 6.5244
+        assert result["lon"] == 3.3792
+        assert result["precision"] == "exact"
+        assert result["display_name"] == "Lekki Market, Lagos, Nigeria"
+        row = conn.execute(
+            "SELECT lat, lon, precision FROM geocode_cache WHERE query=?",
+            ("lekki market",),
+        ).fetchone()
+        assert row == (6.5244, 3.3792, "exact")
+    finally:
+        conn.close()
+
+
+def test_geocode_http_error_returns_none(monkeypatch):
+    async def fake_get(self, url, params=None, headers=None):
+        req = httpx.Request("GET", "https://photon.komoot.io/api/")
+        raise httpx.ConnectError("boom", request=req)
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    conn = _conn()
+    try:
+        assert asyncio.run(geocode(conn, "Nowhere")) is None
+        count = conn.execute("SELECT count(*) FROM geocode_cache").fetchone()[0]
+        assert count == 0
+    finally:
+        conn.close()
+
+
+def test_geocode_empty_features_returns_none(monkeypatch):
+    async def fake_get(self, url, params=None, headers=None):
+        return FakeResp({"features": []})
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    conn = _conn()
+    try:
+        assert asyncio.run(geocode(conn, "Nowhere")) is None
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(
+    "osm_type,expected",
+    [
+        ("house", "exact"),
+        ("street", "exact"),
+        ("city", "area"),
+        ("state", "area"),
+        ("unknown_type", "area"),
+    ],
+)
+def test_geocode_precision_from_type(osm_type, expected):
+    assert _precision_from_type(osm_type) == expected
