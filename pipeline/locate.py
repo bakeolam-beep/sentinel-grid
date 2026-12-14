@@ -15,6 +15,8 @@ async def locate(conn: sqlite3.Connection, signal: sqlite3.Row) -> dict:
                     "geo_precision": signal["geo_precision"] or "exact",
                     "h3_r7": h3_r7,
                     "h3_r8": h3_r8,
+                    "location_source": "explicit",
+                    "uncertainty_radius_m": 10,
                 }
             except ValueError:
                 pass
@@ -35,6 +37,8 @@ async def locate(conn: sqlite3.Connection, signal: sqlite3.Row) -> dict:
                         "geo_precision": result["precision"],
                         "h3_r7": h3_r7,
                         "h3_r8": h3_r8,
+                        "location_source": "geocoder",
+                        "uncertainty_radius_m": result["uncertainty_radius_m"],
                     }
                 except ValueError:
                     continue
@@ -46,4 +50,6 @@ async def locate(conn: sqlite3.Connection, signal: sqlite3.Row) -> dict:
         "geo_precision": "unknown",
         "h3_r7": None,
         "h3_r8": None,
+        "location_source": "unknown",
+        "uncertainty_radius_m": None,
     }

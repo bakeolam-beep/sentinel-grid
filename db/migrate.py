@@ -21,6 +21,7 @@ EXPECTED_TABLES = [
     "outbox",
     "audit_log",
     "geocode_cache",
+    "worker_lock",
 ]
 
 
@@ -47,8 +48,17 @@ def main():
             ensure_column(conn, "signals", "h3_r8", "TEXT")
             ensure_column(conn, "signals", "category", "TEXT")
             ensure_column(conn, "signals", "category_confidence", "REAL")
+            ensure_column(conn, "signals", "claimed_at", "TEXT")
+            ensure_column(conn, "signals", "processed_at", "TEXT")
+            ensure_column(conn, "signals", "processing_duration_ms", "INTEGER")
+            ensure_column(conn, "signals", "locate_duration_ms", "INTEGER")
+            ensure_column(conn, "signals", "classify_duration_ms", "INTEGER")
+            ensure_column(conn, "signals", "location_source", "TEXT")
+            ensure_column(conn, "signals", "uncertainty_radius_m", "INTEGER")
+            ensure_column(conn, "signals", "classification_basis", "TEXT")
+            ensure_column(conn, "signals", "processor_version", "TEXT")
             conn.execute(
-                "INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (2, ?)",
+                "INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (3, ?)",
                 (now_iso(),),
             )
             rows = conn.execute(
@@ -62,7 +72,7 @@ def main():
             row = conn.execute("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1").fetchone()
             version_num = row["version"] if row else None
             print(f"OK: {DB_PATH}")
-            print(f"TABLES: {len(EXPECTED_TABLES)} (12 expected)")
+            print(f"TABLES: {len(EXPECTED_TABLES)} (13 expected)")
             print(f"VERSION: {version_num}")
             return 0
         finally:

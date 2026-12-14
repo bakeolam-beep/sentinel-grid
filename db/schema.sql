@@ -38,6 +38,15 @@ CREATE TABLE IF NOT EXISTS signals (
   h3_r8               TEXT,
   category            TEXT,
   category_confidence REAL,
+  claimed_at            TEXT,
+  processed_at          TEXT,
+  processing_duration_ms INTEGER,
+  locate_duration_ms    INTEGER,
+  classify_duration_ms  INTEGER,
+  location_source       TEXT CHECK (location_source IN ('explicit','geocoder','unknown')),
+  uncertainty_radius_m  INTEGER,
+  classification_basis  TEXT,
+  processor_version     TEXT,
   raw_payload    TEXT,
   UNIQUE (source_id, external_id)
 ) STRICT;
@@ -156,5 +165,11 @@ CREATE TABLE IF NOT EXISTS geocode_cache (
   lon        REAL NOT NULL,
   precision  TEXT NOT NULL CHECK (precision IN ('exact','street','area')),
   cached_at  TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS worker_lock (
+  id           INTEGER PRIMARY KEY CHECK (id = 1),
+  pid          INTEGER NOT NULL,
+  heartbeat_at TEXT NOT NULL
 ) STRICT;
 

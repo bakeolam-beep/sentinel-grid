@@ -1,35 +1,80 @@
 from pipeline.classify import classify
 
 
+def _basis_asserts(basis, category, confidence):
+    assert isinstance(basis, dict)
+    assert basis["winner"] == category
+    assert basis["confidence"] == confidence
+    assert basis["rules_version"] == "v1"
+
+
 def test_classify_fire():
-    assert classify("Large fire at Lekki market") == ("fire", 0.5)
+    category, confidence, basis = classify("Large fire at Lekki market")
+    assert (category, confidence) == ("fire", 0.5)
+    _basis_asserts(basis, category, confidence)
 
 
 def test_classify_accident():
-    assert classify("Multiple car crash on the expressway") == ("accident", 0.5)
+    category, confidence, basis = classify("Multiple car crash on the expressway")
+    assert (category, confidence) == ("accident", 0.5)
+    _basis_asserts(basis, category, confidence)
 
 
 def test_classify_multiple_matches():
-    assert classify("Fire and heavy smoke reported") == ("fire", 0.6)
+    category, confidence, basis = classify("Fire and heavy smoke reported")
+    assert (category, confidence) == ("fire", 0.6)
+    _basis_asserts(basis, category, confidence)
+    assert basis["counts"]["fire"] == 2
 
 
 def test_classify_no_match():
-    assert classify("Something happened here") == ("other", 0.0)
+    category, confidence, basis = classify("Something happened here")
+    assert (category, confidence) == ("other", 0.0)
+    _basis_asserts(basis, category, confidence)
+    assert basis["ambiguous"] is False
+    assert basis["runner_up"] is None
 
 
 def test_classify_empty():
-    assert classify("") == ("other", 0.0)
+    category, confidence, basis = classify("")
+    assert (category, confidence) == ("other", 0.0)
+    _basis_asserts(basis, category, confidence)
+    assert basis["ambiguous"] is False
+    assert basis["runner_up"] is None
 
 
 def test_classify_unknown_language_falls_back():
-    assert classify("fire", language="xx") == ("fire", 0.5)
+    category, confidence, basis = classify("fire", language="xx")
+    assert (category, confidence) == ("fire", 0.5)
+    _basis_asserts(basis, category, confidence)
 
 
 def test_classify_word_boundary():
-    assert classify("fireman") == ("other", 0.0)
-    assert classify("the fire") == ("fire", 0.5)
+    category, confidence, basis = classify("fireman")
+    assert (category, confidence) == ("other", 0.0)
+    _basis_asserts(basis, category, confidence)
+    assert basis["ambiguous"] is False
+    assert basis["runner_up"] is None
+    category, confidence, basis = classify("the fire")
+    assert (category, confidence) == ("fire", 0.5)
+    _basis_asserts(basis, category, confidence)
 
 
 def test_classify_phrase_match():
-    assert classify("There was a power cut on the street") == ("utility", 0.5)
+    category, confidence, basis = classify("There was a power cut on the street")
+    assert (category, confidence) == ("utility", 0.5)
+    _basis_asserts(basis, category, confidence)
 
+
+def test_classify_basis_records_runner_up():
+    category, confidence, basis = classify("fire near a car crash")
+    assert category == "fire"
+    assert basis["counts"]["fire"] == 1
+    assert basis["counts"]["accident"] == 1
+    assert basis["runner_up"] == "accident"
+    assert basis["ambiguous"] is True
+
+
+def test_classify_unknown_language_basis_uses_en():
+    category, confidence, basis = classify("fire", language="xx")
+    assert basis["language_used"] == "en"

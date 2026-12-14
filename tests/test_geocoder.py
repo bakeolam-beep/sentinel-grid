@@ -57,7 +57,13 @@ def test_geocode_cache_hit_skips_http(monkeypatch):
         )
         conn.commit()
         result = asyncio.run(geocode(conn, "Lagos"))
-        assert result == {"lat": 6.5244, "lon": 3.3792, "precision": "area", "display_name": ""}
+        assert result == {
+            "lat": 6.5244,
+            "lon": 3.3792,
+            "precision": "area",
+            "display_name": "",
+            "uncertainty_radius_m": 10000,
+        }
     finally:
         conn.close()
 
@@ -84,6 +90,8 @@ def test_geocode_cache_miss_calls_http_and_caches(monkeypatch):
         assert result["lon"] == 3.3792
         assert result["precision"] == "exact"
         assert result["display_name"] == "Lekki Market, Lagos, Nigeria"
+        assert "uncertainty_radius_m" in result
+        assert isinstance(result["uncertainty_radius_m"], int)
         row = conn.execute(
             "SELECT lat, lon, precision FROM geocode_cache WHERE query=?",
             ("lekki market",),
@@ -123,11 +131,11 @@ def test_geocode_empty_features_returns_none(monkeypatch):
 @pytest.mark.parametrize(
     "osm_type,expected",
     [
-        ("house", "exact"),
-        ("street", "exact"),
-        ("city", "area"),
-        ("state", "area"),
-        ("unknown_type", "area"),
+        ("house", ("exact", 100)),
+        ("street", ("exact", 100)),
+        ("city", ("area", 10000)),
+        ("state", ("area", 100000)),
+        ("unknown_type", ("area", 10000)),
     ],
 )
 def test_geocode_precision_from_type(osm_type, expected):

@@ -13,11 +13,25 @@ TIMEOUT_SECONDS = 5.0
 _last_request_at: float = 0.0
 _lock = asyncio.Lock()
 
+_RADIUS_BY_PRECISION = {"exact": 100, "street": 100, "area": 10000}
 
-def _precision_from_type(osm_type: str) -> str:
+
+def _radius_from_precision(precision: str) -> int:
+    return _RADIUS_BY_PRECISION.get(precision, 10000)
+
+
+def _precision_from_type(osm_type: str) -> tuple[str, int]:
     if osm_type in ("house", "building", "street", "road"):
-        return "exact"
-    return "area"
+        return ("exact", 100)
+    if osm_type in ("district", "suburb", "neighbourhood"):
+        return ("area", 5000)
+    if osm_type in ("city", "town", "village", "municipality"):
+        return ("area", 10000)
+    if osm_type in ("region", "state", "province"):
+        return ("area", 100000)
+    if osm_type == "country":
+        return ("area", 1000000)
+    return ("area", 10000)
 
 
 async def geocode(conn: sqlite3.Connection, query: str, language: str = "en") -> dict | None:
@@ -32,7 +46,14 @@ async def geocode(conn: sqlite3.Connection, query: str, language: str = "en") ->
     except Exception:
         row = None
     if row is not None:
-        return {"lat": row[0], "lon": row[1], "precision": row[2], "display_name": ""}
+        # radius is not stored in geocode_cache yet; derive from precision (temporary simplification)
+        return {
+            "lat": row[0],
+            "lon": row[1],
+            "precision": row[2],
+            "display_name": "",
+            "uncertainty_radius_m": _radius_from_precision(row[2]),
+        }
 
     async with _lock:
         wait = MIN_INTERVAL_SECONDS - (time.monotonic() - _last_request_at)
@@ -72,7 +93,7 @@ async def geocode(conn: sqlite3.Connection, query: str, language: str = "en") ->
     except Exception:
         return None
 
-    precision = _precision_from_type(osm_type if isinstance(osm_type, str) else "")
+    precision, radius = _precision_from_type(osm_type if isinstance(osm_type, str) else "")
     try:
         conn.execute(
             "INSERT OR REPLACE INTO geocode_cache (query, lat, lon, precision, cached_at) "
@@ -82,4 +103,10 @@ async def geocode(conn: sqlite3.Connection, query: str, language: str = "en") ->
         conn.commit()
     except Exception:
         pass
-    return {"lat": lat, "lon": lon, "precision": precision, "display_name": display_name}
+    return {
+        "lat": lat,
+        "lon": lon,
+        "precision": precision,
+        "display_name": display_name,
+        "uncertainty_radius_m": radius,
+    }

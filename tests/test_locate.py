@@ -31,6 +31,8 @@ UNLOCATED = {
     "geo_precision": "unknown",
     "h3_r7": None,
     "h3_r8": None,
+    "location_source": "unknown",
+    "uncertainty_radius_m": None,
 }
 
 
@@ -52,6 +54,8 @@ def test_locate_uses_explicit_coords(monkeypatch):
         assert result["geo_precision"] == "exact"
         assert result["h3_r7"]
         assert result["h3_r8"]
+        assert result["location_source"] == "explicit"
+        assert result["uncertainty_radius_m"] == 10
     finally:
         conn.close()
 
@@ -74,6 +78,7 @@ def test_locate_falls_back_to_geocoder(monkeypatch):
             "lon": 3.4,
             "precision": "street",
             "display_name": "Main Street",
+            "uncertainty_radius_m": 100,
         }
 
     monkeypatch.setattr("pipeline.locate.geocoder.geocode", fake_geocode)
@@ -86,6 +91,8 @@ def test_locate_falls_back_to_geocoder(monkeypatch):
         assert result["geo_precision"] == "street"
         assert result["h3_r7"]
         assert result["h3_r8"]
+        assert result["location_source"] == "geocoder"
+        assert result["uncertainty_radius_m"] == 100
     finally:
         conn.close()
 

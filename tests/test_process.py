@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sqlite3
 from pathlib import Path
 
@@ -34,10 +35,23 @@ def _enqueue(conn, text: str, lat=None, lon=None):
 
 def _fetch_row(conn, signal_id):
     return conn.execute(
-        "SELECT lat, lon, geo_precision, h3_r7, h3_r8, category, category_confidence "
+        "SELECT lat, lon, geo_precision, h3_r7, h3_r8, category, category_confidence, "
+        "processed_at, processing_duration_ms, locate_duration_ms, classify_duration_ms, "
+        "location_source, uncertainty_radius_m, classification_basis, processor_version "
         "FROM signals WHERE signal_id=?",
         (signal_id,),
     ).fetchone()
+
+
+def _assert_timing(row):
+    assert row["processed_at"] is not None
+    assert row["processing_duration_ms"] is not None and row["processing_duration_ms"] >= 0
+    assert row["locate_duration_ms"] is not None and row["locate_duration_ms"] >= 0
+    assert row["classify_duration_ms"] is not None and row["classify_duration_ms"] >= 0
+    assert row["processor_version"] == "process-v1"
+    basis = json.loads(row["classification_basis"])
+    assert isinstance(basis, dict)
+    assert "winner" in basis
 
 
 def test_process_writes_location_and_category(tmp_path, monkeypatch):
@@ -52,10 +66,11 @@ def test_process_writes_location_and_category(tmp_path, monkeypatch):
             return {
                 "lat": 6.5, "lon": 3.4, "geo_precision": "exact",
                 "h3_r7": "r7x", "h3_r8": "r8x",
+                "location_source": "explicit", "uncertainty_radius_m": 10,
             }
 
         monkeypatch.setattr("pipeline.process.locate", fake_locate)
-        monkeypatch.setattr("pipeline.process.classify", lambda t, l="en": ("fire", 0.5))
+        monkeypatch.setattr("pipeline.process.classify", lambda t, l="en": ("fire", 0.5, {"winner": "fire"}))
         asyncio.run(process_signal(conn, row))
         row = _fetch_row(conn, sid)
         assert row["lat"] == 6.5
@@ -65,6 +80,9 @@ def test_process_writes_location_and_category(tmp_path, monkeypatch):
         assert row["h3_r8"] == "r8x"
         assert row["category"] == "fire"
         assert row["category_confidence"] == 0.5
+        assert row["location_source"] == "explicit"
+        assert row["uncertainty_radius_m"] == 10
+        _assert_timing(row)
     finally:
         conn.close()
 
@@ -81,15 +99,17 @@ def test_process_unlocated_writes_unknown(tmp_path, monkeypatch):
             return {
                 "lat": None, "lon": None, "geo_precision": "unknown",
                 "h3_r7": None, "h3_r8": None,
+                "location_source": "unknown", "uncertainty_radius_m": None,
             }
 
         monkeypatch.setattr("pipeline.process.locate", fake_locate)
-        monkeypatch.setattr("pipeline.process.classify", lambda t, l="en": ("other", 0.0))
+        monkeypatch.setattr("pipeline.process.classify", lambda t, l="en": ("other", 0.0, {"winner": "other"}))
         asyncio.run(process_signal(conn, row))
         row = _fetch_row(conn, sid)
         assert row["geo_precision"] == "unknown"
         assert row["h3_r7"] is None
         assert row["category"] == "other"
+        _assert_timing(row)
     finally:
         conn.close()
 
@@ -106,14 +126,16 @@ def test_process_writes_category_even_when_unlocated(tmp_path, monkeypatch):
             return {
                 "lat": None, "lon": None, "geo_precision": "unknown",
                 "h3_r7": None, "h3_r8": None,
+                "location_source": "unknown", "uncertainty_radius_m": None,
             }
 
         monkeypatch.setattr("pipeline.process.locate", fake_locate)
-        monkeypatch.setattr("pipeline.process.classify", lambda t, l="en": ("fire", 0.5))
+        monkeypatch.setattr("pipeline.process.classify", lambda t, l="en": ("fire", 0.5, {"winner": "fire"}))
         asyncio.run(process_signal(conn, row))
         row = _fetch_row(conn, sid)
         assert row["category"] == "fire"
         assert row["geo_precision"] == "unknown"
+        _assert_timing(row)
     finally:
         conn.close()
 
@@ -127,10 +149,10 @@ def test_process_is_idempotent(tmp_path, monkeypatch):
         row = conn.execute("SELECT * FROM signals WHERE signal_id=?", (sid,)).fetchone()
 
         async def fake_locate(c, signal):
-            return {"lat": 6.5, "lon": 3.4, "geo_precision": "exact", "h3_r7": "r7x", "h3_r8": "r8x"}
+            return {"lat": 6.5, "lon": 3.4, "geo_precision": "exact", "h3_r7": "r7x", "h3_r8": "r8x", "location_source": "explicit", "uncertainty_radius_m": 10}
 
         monkeypatch.setattr("pipeline.process.locate", fake_locate)
-        monkeypatch.setattr("pipeline.process.classify", lambda t, l="en": ("fire", 0.5))
+        monkeypatch.setattr("pipeline.process.classify", lambda t, l="en": ("fire", 0.5, {"winner": "fire"}))
         asyncio.run(process_signal(conn, row))
         first = _fetch_row(conn, sid)
         asyncio.run(process_signal(conn, row))
