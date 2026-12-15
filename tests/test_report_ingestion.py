@@ -75,23 +75,38 @@ def test_rejects_empty_text(tmp_path, monkeypatch):
         assert resp.json()["code"] == "invalid_payload"
 
 
-def test_post_with_nan_rejected():
-    # Test Pydantic model directly - NaN rejected with validation error
-    from pydantic import ValidationError
-    try:
-        ReportPayload(client_id="a", text="x", lat=float("nan"))
-        assert False, "Expected ValidationError"
-    except ValidationError as e:
-        assert "finite_number" in str(e)
+def test_post_with_nan_rejected(tmp_path, monkeypatch):
+    db_file = tmp_path / "test.db"
+    _setup_db(db_file)
+    monkeypatch.setenv("SENTINEL_WORKER_ENABLED", "0")
+    monkeypatch.setenv("SENTINEL_DB_PATH", str(db_file))
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/reports",
+            content=b'{"client_id":"nan-t","text":"fire","lat":NaN,"lon":3.4}',
+            headers={"Content-Type": "application/json"},
+        )
+        assert response.status_code == 422
+        assert "detail" in response.json()
+        assert any(e.get("type") == "finite_number" for e in response.json()["detail"])
 
 
-def test_post_with_inf_rejected():
-    from pydantic import ValidationError
-    try:
-        ReportPayload(client_id="a", text="x", lat=float("inf"))
-        assert False, "Expected ValidationError"
-    except ValidationError as e:
-        assert "finite_number" in str(e)
+def test_post_with_inf_rejected(tmp_path, monkeypatch):
+    db_file = tmp_path / "test.db"
+    _setup_db(db_file)
+    monkeypatch.setenv("SENTINEL_WORKER_ENABLED", "0")
+    monkeypatch.setenv("SENTINEL_DB_PATH", str(db_file))
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/reports",
+            content=b'{"client_id":"inf-t","text":"fire","lat":Infinity,"lon":3.4}',
+            headers={"Content-Type": "application/json"},
+        )
+        assert response.status_code == 422
+        assert "detail" in response.json()
+        assert any(e.get("type") == "finite_number" for e in response.json()["detail"])
 
 
 def test_post_with_lat_only_rejected(tmp_path, monkeypatch):

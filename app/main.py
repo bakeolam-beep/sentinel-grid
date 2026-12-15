@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from db import connection
 from ingest import report as report_mod
+from pipeline import zones
 from pipeline.worker import loop, startup_recovery, acquire_worker_lock, release_worker_lock
 from pipeline.process import process_signal
 from app.error_handlers import request_validation_exception_handler
@@ -30,6 +31,14 @@ class ReportPayload(BaseModel):
     language: Optional[str] = None
     lat: Optional[float] = Field(default=None, allow_inf_nan=False)
     lon: Optional[float] = Field(default=None, allow_inf_nan=False)
+
+
+class ZonePayload(BaseModel):
+    name: str
+    polygon_geojson: dict
+    categories: Optional[list[str]] = None
+    threshold: Optional[float] = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
+    timezone: Optional[str] = None
 
 
 @contextlib.asynccontextmanager
@@ -113,3 +122,57 @@ def post_report(payload: ReportPayload):
     if inserted:
         return JSONResponse(status_code=202, content={"status": "queued", "signal_id": signal_id})
     return JSONResponse(status_code=202, content={"status": "duplicate", "signal_id": signal_id})
+
+
+@app.post("/v1/zones")
+def post_zone(payload: ZonePayload):
+    conn = connection.connect(str(db_path()))
+    try:
+        try:
+            result = zones.create_zone(
+                conn,
+                name=payload.name,
+                polygon=payload.polygon_geojson,
+                categories=payload.categories or [],
+                threshold=payload.threshold if payload.threshold is not None else 0.60,
+                timezone=payload.timezone or "UTC",
+            )
+        except zones.ZoneTooLargeError as exc:
+            return JSONResponse(status_code=400,
+                content={"code": "zone_too_large", "message": str(exc)})
+        except zones.ZoneInvalidError as exc:
+            return JSONResponse(status_code=400,
+                content={"code": "zone_invalid", "message": str(exc)})
+    finally:
+        conn.close()
+    return JSONResponse(status_code=201, content=result)
+
+
+@app.get("/v1/zones")
+def get_zones(lat: Optional[float] = None, lon: Optional[float] = None):
+    if (lat is None) != (lon is None):
+        return JSONResponse(status_code=400,
+            content={"code": "invalid_query",
+                     "message": "lat and lon must both be provided or both be null"})
+    conn = connection.connect(str(db_path()))
+    try:
+        if lat is not None:
+            result = zones.zones_containing_point(conn, lat, lon)
+        else:
+            result = zones.list_zones(conn)
+    finally:
+        conn.close()
+    return JSONResponse(status_code=200, content={"zones": result})
+
+
+@app.get("/v1/zones/{zone_id}")
+def get_zone_detail(zone_id: str):
+    conn = connection.connect(str(db_path()))
+    try:
+        result = zones.get_zone(conn, zone_id)
+    finally:
+        conn.close()
+    if result is None:
+        return JSONResponse(status_code=404,
+            content={"code": "zone_not_found", "message": "zone not found"})
+    return JSONResponse(status_code=200, content=result)
