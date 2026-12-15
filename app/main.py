@@ -5,14 +5,16 @@ import sqlite3
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from db import connection
 from ingest import report as report_mod
 from pipeline import zones
+from pipeline import sse_bus
+from pipeline import outbox
 from pipeline.worker import loop, startup_recovery, acquire_worker_lock, release_worker_lock
 from pipeline.process import process_signal
 from app.error_handlers import request_validation_exception_handler
@@ -63,11 +65,23 @@ async def lifespan(app: FastAPI):
         print(f"worker: recovered {recovered} claimed signals to pending")
         stop = asyncio.Event()
         worker_task = asyncio.create_task(loop(worker_conn, process_signal, stop))
+        outbox_stop = asyncio.Event()
+        outbox_conn = connection.connect(str(db_path()))
+        outbox_task = asyncio.create_task(outbox.loop(outbox_conn, outbox_stop))
     else:
         worker_conn = None
         worker_task = None
+        outbox_conn = None
+        outbox_task = None
         stop = None
+        outbox_stop = None
     yield
+    if outbox_task is not None:
+        outbox_stop.set()
+        try:
+            await asyncio.wait_for(outbox_task, timeout=5.0)
+        except asyncio.TimeoutError:
+            outbox_task.cancel()
     if stop is not None:
         stop.set()
     if worker_task is not None:
@@ -81,6 +95,8 @@ async def lifespan(app: FastAPI):
         except Exception:
             pass
         worker_conn.close()
+    if outbox_conn is not None:
+        outbox_conn.close()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -176,3 +192,28 @@ def get_zone_detail(zone_id: str):
         return JSONResponse(status_code=404,
             content={"code": "zone_not_found", "message": "zone not found"})
     return JSONResponse(status_code=200, content=result)
+
+
+@app.get("/v1/stream")
+async def stream_alerts(request: Request):
+    import json as _json
+
+    async def event_generator():
+        q = await sse_bus.subscribe()
+        try:
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    msg = await asyncio.wait_for(q.get(), timeout=30.0)
+                    yield f"data: {_json.dumps(msg)}\\n\\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\\n\\n"
+        finally:
+            await sse_bus.unsubscribe(q)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

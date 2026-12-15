@@ -8,6 +8,8 @@ import h3
 from rapidfuzz import fuzz
 
 from pipeline import geo
+from pipeline import zones as zones_module
+from pipeline import sse_bus
 
 SOURCE_WEIGHTS = {"official": 0.80, "weather": 0.70, "rss": 0.60, "report": 0.25, "sensor": 0.80}
 CATEGORY_SEVERITY = {"fire": "high", "security": "high", "flood": "high", "weather": "high", "accident": "medium", "protest": "medium", "utility": "medium", "health": "medium", "other": "low"}
@@ -197,3 +199,68 @@ def assign_to_event(conn, signal):
         if merged:
             return add_signal_to_event(conn, candidate["event_id"], signal)
     return create_event(conn, signal)
+
+
+def maybe_create_alerts(conn, signal_id: str, event_result: dict) -> int:
+    """Create alert + outbox rows for qualifying zones. Returns count created."""
+    if event_result is None or not event_result.get("event_id"):
+        return 0
+    if not (event_result.get("is_new") or event_result.get("material")):
+        return 0
+    event_id = event_result["event_id"]
+    event = conn.execute(
+        "SELECT * FROM events WHERE event_id=? ORDER BY version DESC LIMIT 1",
+        (event_id,),
+    ).fetchone()
+    if event is None:
+        return 0
+    signal_row = conn.execute(
+        "SELECT s.lat, s.lon FROM signals s "
+        "JOIN event_signals es ON es.signal_id = s.signal_id "
+        "WHERE es.event_id=? ORDER BY es.added_at LIMIT 1",
+        (event_id,),
+    ).fetchone()
+    if signal_row is None or signal_row["lat"] is None or signal_row["lon"] is None:
+        return 0
+    lat = signal_row["lat"]
+    lon = signal_row["lon"]
+    zones = zones_module.zones_containing_point(conn, lat, lon)
+    now = _now_iso()
+    count = 0
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        for zone in zones:
+            # zones_containing_point does not return categories; fetch from watch_zones
+            zone_row = conn.execute(
+                "SELECT categories FROM watch_zones WHERE zone_id=?",
+                (zone["zone_id"],),
+            ).fetchone()
+            zone_categories = json.loads(zone_row["categories"] or "[]") if zone_row else []
+            if zone_categories and event["category"] not in zone_categories:
+                continue
+            if event["confidence"] < zone["threshold"]:
+                continue
+            for channel in ("sse", "telegram"):
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO alerts (alert_id, event_id, version, zone_id, channel, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (str(uuid.uuid4()), event_id, event["version"], zone["zone_id"], channel, now),
+                )
+                if cur.rowcount > 0:
+                    alert_id = conn.execute(
+                        "SELECT alert_id FROM alerts WHERE event_id=? AND version=? AND zone_id=? AND channel=?",
+                        (event_id, event["version"], zone["zone_id"], channel),
+                    ).fetchone()["alert_id"]
+                    conn.execute(
+                        "INSERT INTO outbox (alert_id, attempts, next_attempt_at) VALUES (?, 0, ?)",
+                        (alert_id, now),
+                    )
+                    count += 1
+        conn.execute("COMMIT")
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        return 0
+    return count

@@ -1,0 +1,357 @@
+import json
+import sqlite3
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from pipeline import events
+from pipeline import geo
+from pipeline import queue
+
+SCHEMA_PATH = Path(__file__).resolve().parent.parent / "db" / "schema.sql"
+LAGOS = (6.5244, 3.3792)
+NYC = (40.7128, -74.0060)
+
+def _fresh_conn(tmp_path):
+    db_file = tmp_path / "events_test.db"
+    conn = sqlite3.connect(str(db_file), isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+    return conn
+
+def _make_signal(conn, *, text, source_type="report", category="fire",
+                 lat=LAGOS[0], lon=LAGOS[1], ingested_offset_min=0,
+                 geo_precision="exact"):
+    inserted, sid = queue.enqueue(
+        conn, source_id="test-src", source_type=source_type,
+        external_id=f"ext-{uuid.uuid4()}", text=text,
+        lat=lat, lon=lon, geo_precision=geo_precision,
+    )
+    h3_r8, h3_r7 = geo.snap_to_h3(lat, lon) if lat is not None else (None, None)
+    ts = (datetime.now(timezone.utc) - timedelta(minutes=ingested_offset_min)
+          ).isoformat(timespec="seconds")
+    conn.execute(
+        "UPDATE signals SET h3_r7=?, h3_r8=?, category=?, category_confidence=?, "
+        "ingested_at=?, status='done', geo_precision=? WHERE signal_id=?",
+        (h3_r7, h3_r8, category, 0.5, ts, geo_precision, sid),
+    )
+    return conn.execute("SELECT * FROM signals WHERE signal_id=?", (sid,)).fetchone()
+
+def _event_count(conn):
+    return conn.execute("SELECT COUNT(DISTINCT event_id) AS c FROM events").fetchone()["c"]
+
+def _signal_count(conn, event_id):
+    return conn.execute(
+        "SELECT COUNT(*) AS c FROM event_signals WHERE event_id=?", (event_id,)
+    ).fetchone()["c"]
+
+def test_create_event_from_single_signal_report(tmp_path):
+    conn = _fresh_conn(tmp_path)
+    try:
+        signal = _make_signal(conn, text="fire on Main Street", source_type="report")
+        result = events.assign_to_event(conn, signal)
+        assert result["is_new"] is True
+        assert result["version"] == 1
+        assert result["event_id"] is not None
+        assert _event_count(conn) == 1
+        assert _signal_count(conn, result["event_id"]) == 1
+        row = conn.execute(
+            "SELECT * FROM event_signals WHERE signal_id=?", (signal["signal_id"],)
+        ).fetchone()
+        assert row["origin_group"] == signal["signal_id"]
+    finally:
+        conn.close()
+
+def test_create_event_weights_by_source_type(tmp_path):
+    conn = _fresh_conn(tmp_path)
+    try:
+        text_by_type = {
+            "official": "alpha bravo", "weather": "xray yankee",
+            "rss": "mike lima", "report": "tango sierra",
+            "sensor": "november oscar",
+        }
+        for source_type, weight in events.SOURCE_WEIGHTS.items():
+            signal = _make_signal(
+                conn,
+                text=text_by_type[source_type],
+                source_type=source_type,
+                category="other",
+            )
+            result = events.assign_to_event(conn, signal)
+            assert result["is_new"] is True, f"{source_type} unexpectedly merged"
+            ev = conn.execute(
+                "SELECT confidence FROM events WHERE event_id=? AND version=1",
+                (result["event_id"],),
+            ).fetchone()
+            assert abs(ev["confidence"] - weight) < 1e-9
+    finally:
+        conn.close()
+
+def test_merge_similar_text_bumps_version(tmp_path):
+    conn = _fresh_conn(tmp_path)
+    try:
+        s1 = _make_signal(conn, text="fire on Main Street near park")
+        r1 = events.assign_to_event(conn, s1)
+        s2 = _make_signal(conn, text="fire on Main Street by the park")
+        r2 = events.assign_to_event(conn, s2)
+        assert r2["is_new"] is False
+        assert r2["version"] == 2
+        assert _event_count(conn) == 1
+        assert _signal_count(conn, r1["event_id"]) == 2
+        ei = conn.execute(
+            "SELECT current_version FROM event_index WHERE event_id=?",
+            (r1["event_id"],),
+        ).fetchone()
+        assert ei["current_version"] == 2
+    finally:
+        conn.close()
+
+def test_merge_shared_place_creates_new_origin(tmp_path):
+    conn = _fresh_conn(tmp_path)
+    try:
+        s1 = _make_signal(conn, text="fire near Lagos market")
+        r1 = events.assign_to_event(conn, s1)
+        s2 = _make_signal(conn, text="fire at Lagos plaza")
+        r2 = events.assign_to_event(conn, s2)
+        assert r2["is_new"] is False
+        row = conn.execute(
+            "SELECT origin_group FROM event_signals WHERE signal_id=?",
+            (s2["signal_id"],),
+        ).fetchone()
+        assert row["origin_group"] == s2["signal_id"]
+    finally:
+        conn.close()
+
+def test_no_merge_different_category(tmp_path):
+    conn = _fresh_conn(tmp_path)
+    try:
+        s1 = _make_signal(conn, text="fire on Main Street", category="fire")
+        r1 = events.assign_to_event(conn, s1)
+        s2 = _make_signal(conn, text="fire on Main Street", category="security")
+        r2 = events.assign_to_event(conn, s2)
+        assert r2["is_new"] is True
+        assert _event_count(conn) == 2
+    finally:
+        conn.close()
+
+def test_no_merge_distant_h3(tmp_path):
+    conn = _fresh_conn(tmp_path)
+    try:
+        s1 = _make_signal(conn, text="fire on Main Street", lat=LAGOS[0], lon=LAGOS[1])
+        r1 = events.assign_to_event(conn, s1)
+        s2 = _make_signal(conn, text="fire on Main Street", lat=NYC[0], lon=NYC[1])
+        r2 = events.assign_to_event(conn, s2)
+        assert r2["is_new"] is True
+        assert _event_count(conn) == 2
+    finally:
+        conn.close()
+
+def test_no_merge_time_gap_exceeds_window(tmp_path):
+    conn = _fresh_conn(tmp_path)
+    try:
+        old = (datetime.now(timezone.utc) - timedelta(minutes=120)
+               ).isoformat(timespec="seconds")
+        s1 = _make_signal(conn, text="fire on Main Street")
+        r1 = events.assign_to_event(conn, s1)
+        conn.execute(
+            "UPDATE event_index SET last_updated_at=? WHERE event_id=?",
+            (old, r1["event_id"]),
+        )
+        conn.execute(
+            "UPDATE events SET last_updated_at=? WHERE event_id=? AND version=1",
+            (old, r1["event_id"]),
+        )
+        s2 = _make_signal(conn, text="fire on Main Street")
+        r2 = events.assign_to_event(conn, s2)
+        assert r2["is_new"] is True
+        assert _event_count(conn) == 2
+    finally:
+        conn.close()
+
+def test_no_merge_no_similarity_no_shared_place(tmp_path):
+    conn = _fresh_conn(tmp_path)
+    try:
+        s1 = _make_signal(conn, text="fire on Main Street")
+        r1 = events.assign_to_event(conn, s1)
+        s2 = _make_signal(conn, text="unrelated completely different words here")
+        r2 = events.assign_to_event(conn, s2)
+        assert r2["is_new"] is True
+        assert _event_count(conn) == 2
+    finally:
+        conn.close()
+
+def test_anonymous_origin_cap_two(tmp_path):
+    conn = _fresh_conn(tmp_path)
+    try:
+        sA = _make_signal(conn, text="fire near Lagos park", source_type="report")
+        r = events.assign_to_event(conn, sA)
+        event_id = r["event_id"]
+        now = events._now_iso()
+        sB = _make_signal(conn, text="fire near Lagos square", source_type="report")
+        conn.execute(
+            "INSERT INTO event_signals (signal_id, event_id, origin_group, added_at) "
+            "VALUES (?,?,?,?)",
+            (sB["signal_id"], event_id, sB["signal_id"],
+             (datetime.now(timezone.utc) + timedelta(minutes=1))
+             .isoformat(timespec="seconds")),
+        )
+        sC = _make_signal(conn, text="fire near Lagos garden", source_type="report")
+        group = events.compute_origin_group(conn, event_id, sC)
+        assert group == sA["signal_id"]
+    finally:
+        conn.close()
+
+def test_confidence_noisy_or_mixed_sources(tmp_path):
+    conn = _fresh_conn(tmp_path)
+    try:
+        s_official = _make_signal(conn, text="fire near Lagos park", source_type="official")
+        s_report = _make_signal(conn, text="fire near Lagos square", source_type="report")
+        r1 = events.assign_to_event(conn, s_official)
+        r2 = events.assign_to_event(conn, s_report)
+        assert r2["version"] == 2
+        ev = conn.execute(
+            "SELECT confidence FROM events WHERE event_id=? AND version=2",
+            (r1["event_id"],),
+        ).fetchone()
+        w_official = events.SOURCE_WEIGHTS["official"]
+        w_report = events.SOURCE_WEIGHTS["report"]
+        expected = round(1.0 - (1.0 - w_official) * (1.0 - w_report), 4)
+        assert abs(ev["confidence"] - expected) < 1e-9
+    finally:
+        conn.close()
+
+def test_severity_critical_upgrade(tmp_path):
+    conn = _fresh_conn(tmp_path)
+    try:
+        s1 = _make_signal(conn, text="fire on Main Street near park", source_type="official")
+        r1 = events.assign_to_event(conn, s1)
+        s2 = _make_signal(conn, text="fire on Main Street by the park", source_type="sensor")
+        r2 = events.assign_to_event(conn, s2)
+        assert r2["version"] == 2
+        ev = conn.execute(
+            "SELECT severity FROM events WHERE event_id=? AND version=2",
+            (r1["event_id"],),
+        ).fetchone()
+        assert ev["severity"] == "critical"
+    finally:
+        conn.close()
+
+def test_severity_medium_no_upgrade(tmp_path):
+    conn = _fresh_conn(tmp_path)
+    try:
+        signal = _make_signal(conn, text="accident on Main Street", category="accident")
+        result = events.assign_to_event(conn, signal)
+        ev = conn.execute(
+            "SELECT severity FROM events WHERE event_id=? AND version=1",
+            (result["event_id"],),
+        ).fetchone()
+        assert ev["severity"] == "medium"
+    finally:
+        conn.close()
+
+def test_material_change_severity_upgrade(tmp_path):
+    """Same category fire; first signal official (conf 0.8 → severity high),
+    second signal report merges (sim 90.5) → conf 0.85 → critical → severity changes."""
+    conn = _fresh_conn(tmp_path)
+    try:
+        s1 = _make_signal(conn, text="fire on Main Street near park", source_type="official")
+        r1 = events.assign_to_event(conn, s1)
+        s2 = _make_signal(conn, text="fire on Main Street by the park", source_type="report")
+        r2 = events.assign_to_event(conn, s2)
+        assert r2["version"] == 2
+        assert r2["material"] is True
+        brief = json.loads(conn.execute(
+            "SELECT brief FROM events WHERE event_id=? AND version=2",
+            (r1["event_id"],),
+        ).fetchone()["brief"])
+        assert brief["material_reason"].startswith("severity:")
+    finally:
+        conn.close()
+
+def test_material_change_precision_upgrade(tmp_path):
+    conn = _fresh_conn(tmp_path)
+    try:
+        s1 = _make_signal(conn, text="fire on Main Street", geo_precision="area")
+        # override geo_precision to area after _make_signal set exact
+        sid = s1["signal_id"]
+        conn.execute(
+            "UPDATE signals SET geo_precision='area' WHERE signal_id=?", (sid,)
+        )
+        s1 = conn.execute("SELECT * FROM signals WHERE signal_id=?", (sid,)).fetchone()
+        r1 = events.assign_to_event(conn, s1)
+        s2 = _make_signal(conn, text="fire on Main Street", geo_precision="exact")
+        r2 = events.assign_to_event(conn, s2)
+        assert r2["version"] == 2
+        assert r2["material"] is True
+        brief = json.loads(conn.execute(
+            "SELECT brief FROM events WHERE event_id=? AND version=2",
+            (r1["event_id"],),
+        ).fetchone()["brief"])
+        assert brief["material_reason"].startswith("precision:")
+    finally:
+        conn.close()
+
+def test_no_material_change_no_severity_change(tmp_path):
+    conn = _fresh_conn(tmp_path)
+    try:
+        s1 = _make_signal(conn, text="fire on Main Street", category="fire")
+        r1 = events.assign_to_event(conn, s1)
+        s2 = _make_signal(conn, text="fire on Main Street", category="fire")
+        r2 = events.assign_to_event(conn, s2)
+        assert r2["version"] == 2
+        assert r2["material"] is False
+    finally:
+        conn.close()
+
+def test_idempotent_same_signal_twice(tmp_path):
+    conn = _fresh_conn(tmp_path)
+    try:
+        signal = _make_signal(conn, text="fire on Main Street")
+        r1 = events.assign_to_event(conn, signal)
+        r2 = events.assign_to_event(conn, signal)
+        assert r2["already_assigned"] is True
+        assert r2["event_id"] == r1["event_id"]
+        assert _signal_count(conn, r1["event_id"]) == 1
+    finally:
+        conn.close()
+
+def test_unlocated_signal_no_event(tmp_path):
+    conn = _fresh_conn(tmp_path)
+    try:
+        signal = _make_signal(
+            conn, text="something random", lat=None, lon=None,
+        )
+        conn.execute(
+            "UPDATE signals SET h3_r7=NULL, h3_r8=NULL WHERE signal_id=?",
+            (signal["signal_id"],),
+        )
+        signal = conn.execute("SELECT * FROM signals WHERE signal_id=?",
+                              (signal["signal_id"],)).fetchone()
+        result = events.assign_to_event(conn, signal)
+        assert result == {"event_id": None, "reason": "unlocated"}
+        assert _event_count(conn) == 0
+    finally:
+        conn.close()
+
+def test_event_index_synced_with_events(tmp_path):
+    conn = _fresh_conn(tmp_path)
+    try:
+        s1 = _make_signal(conn, text="fire on Main Street")
+        r1 = events.assign_to_event(conn, s1)
+        s2 = _make_signal(conn, text="fire on Main Street")
+        r2 = events.assign_to_event(conn, s2)
+        latest = conn.execute(
+            "SELECT MAX(version) AS v FROM events WHERE event_id=?",
+            (r1["event_id"],),
+        ).fetchone()["v"]
+        ei = conn.execute(
+            "SELECT current_version FROM event_index WHERE event_id=?",
+            (r1["event_id"],),
+        ).fetchone()
+        assert ei["current_version"] == latest == 2
+    finally:
+        conn.close()
+
+

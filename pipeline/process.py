@@ -32,7 +32,8 @@ async def process_signal(conn: sqlite3.Connection, signal: sqlite3.Row) -> None:
     updated = conn.execute(
         "SELECT * FROM signals WHERE signal_id=?", (signal["signal_id"],)
     ).fetchone()
-    await asyncio.to_thread(events.assign_to_event, conn, updated)
+    event_result = await asyncio.to_thread(events.assign_to_event, conn, updated)
+    await asyncio.to_thread(events.maybe_create_alerts, conn, signal["signal_id"], event_result)
 
 
 def _write_back(conn, signal_id, location, category, confidence, extras):

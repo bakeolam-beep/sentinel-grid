@@ -353,3 +353,145 @@ def test_event_index_synced_with_events(tmp_path):
         assert ei["current_version"] == latest == 2
     finally:
         conn.close()
+
+
+
+# ---- NEW: alert creation tests ----
+def _make_zone(conn, name="Test Zone", categories=None, threshold=0.20):
+    """Create a zone that contains the test point (6.5244, 3.3792).
+    Uses a rectangle polygon that covers lat 6-7, lon 3-4, which contains
+    the test point and covers its h3_r7 cell."""
+    import uuid
+    from pipeline import zones as zones_module
+    polygon = {
+        "type": "Polygon",
+        "coordinates": [[[3.0, 6.0], [4.0, 6.0], [4.0, 7.0], [3.0, 7.0], [3.0, 6.0]]]
+    }
+    return zones_module.create_zone(
+        conn,
+        name=name,
+        polygon=polygon,
+        categories=categories if categories is not None else ["fire"],
+        threshold=threshold,
+    )
+
+def _make_signal_with_event(conn, category="fire"):
+    """Create a signal (report source), locate it, and create an event.
+    Returns (signal, event_result)."""
+    import uuid
+    _, sid = queue.enqueue(
+        conn, source_id="t", source_type="report",
+        external_id=f"e-{uuid.uuid4()}", text="test fire",
+        lat=6.5244, lon=3.3792, geo_precision="exact",
+    )
+    h3_r8, h3_r7 = geo.snap_to_h3(6.5244, 3.3792)
+    conn.execute(
+        "UPDATE signals SET h3_r7=?, h3_r8=?, category=?, ingested_at=?, status='done' WHERE signal_id=?",
+        (h3_r7, h3_r8, category, datetime.now(timezone.utc).isoformat(timespec="seconds"), sid),
+    )
+    signal = conn.execute("SELECT * FROM signals WHERE signal_id=?", (sid,)).fetchone()
+    event_result = events.assign_to_event(conn, signal)
+    return signal, event_result
+
+def test_maybe_create_alerts_no_event(tmp_path):
+    """event_result with None event_id -> 0 alerts."""
+    from pipeline.events import maybe_create_alerts
+    conn = _fresh_conn(tmp_path)
+    try:
+        signal, event_result = _make_signal_with_event(conn)
+        result = {"event_id": None}
+        count = maybe_create_alerts(conn, signal["signal_id"], result)
+        assert count == 0, f"expected 0, got {count}"
+    finally:
+        conn.close()
+
+
+def test_maybe_create_alerts_no_material(tmp_path):
+    """event_result with is_new=False and material=False -> 0 alerts."""
+    from pipeline.events import maybe_create_alerts
+    conn = _fresh_conn(tmp_path)
+    try:
+        signal, event_result = _make_signal_with_event(conn)
+        result = {"event_id": event_result["event_id"], "is_new": False, "material": False}
+        count = maybe_create_alerts(conn, signal["signal_id"], result)
+        assert count == 0, f"expected 0, got {count}"
+    finally:
+        conn.close()
+
+
+def test_maybe_create_alerts_creates_for_new_event(tmp_path):
+    """New event with zone -> 2 alerts (sse+telegram) + 2 outbox rows."""
+    from pipeline.events import maybe_create_alerts
+    conn = _fresh_conn(tmp_path)
+    try:
+        signal, event_result = _make_signal_with_event(conn)
+        # Create a zone containing the test point
+        _make_zone(conn)
+        result = {"event_id": event_result["event_id"], "is_new": True, "material": True}
+        count = maybe_create_alerts(conn, signal["signal_id"], result)
+        # Should have 2 alerts (sse+telegram) x 1 zone = 2
+        assert count == 2, f"expected 2 alerts, got {count}"
+        # Verify outbox rows
+        outbox_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM outbox").fetchone()["c"]
+        assert outbox_count == 2, f"expected 2 outbox rows, got {outbox_count}"
+    finally:
+        conn.close()
+
+
+def test_maybe_create_alerts_respects_threshold(tmp_path):
+    """Zone threshold 0.9, event confidence 0.25 -> 0 alerts (conf too low)."""
+    from pipeline.events import maybe_create_alerts
+    conn = _fresh_conn(tmp_path)
+    try:
+        signal, event_result = _make_signal_with_event(conn)
+        # Event confidence is report weight = 0.25
+        # Create a zone with threshold 0.9
+        _make_zone(conn, threshold=0.90)
+        result = {"event_id": event_result["event_id"], "is_new": True, "material": True}
+        count = maybe_create_alerts(conn, signal["signal_id"], result)
+        assert count == 0, f"expected 0 (threshold too high), got {count}"
+    finally:
+        conn.close()
+
+
+def test_maybe_create_alerts_respects_categories(tmp_path):
+    """Zone categories ['accident'], event category fire -> 0 alerts."""
+    from pipeline.events import maybe_create_alerts
+    conn = _fresh_conn(tmp_path)
+    try:
+        signal, event_result = _make_signal_with_event(conn)
+        # Create a zone with wrong categories
+        _make_zone(conn, categories=["accident"])
+        result = {"event_id": event_result["event_id"], "is_new": True, "material": True}
+        count = maybe_create_alerts(conn, signal["signal_id"], result)
+        assert count == 0, f"expected 0 (wrong category), got {count}"
+    finally:
+        conn.close()
+
+
+def test_maybe_create_alerts_idempotent(tmp_path):
+    """Call maybe_create_alerts twice with same event -> still 2 alerts total."""
+    from pipeline.events import maybe_create_alerts
+    conn = _fresh_conn(tmp_path)
+    try:
+        signal, event_result = _make_signal_with_event(conn)
+        # Create a zone containing the test point
+        _make_zone(conn)
+        result = {"event_id": event_result["event_id"], "is_new": True, "material": True}
+        count1 = maybe_create_alerts(conn, signal["signal_id"], result)
+        count2 = maybe_create_alerts(conn, signal["signal_id"], result)
+        # INSERT OR IGNORE on unique (event_id, version, zone_id, channel) ensures no dupes
+        # count2 should be 0 (all alerts already exist)
+        assert count1 == 2, f"expected 2 on first call, got {count1}"
+        assert count2 == 0, f"expected 0 on second call, got {count2}"
+        # Verify total alerts
+        total = conn.execute(
+            "SELECT COUNT(*) AS c FROM alerts").fetchone()["c"]
+        assert total == 2, f"expected 2 alerts total, got {total}"
+        # Verify outbox rows (only for inserted alerts)
+        outbox_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM outbox").fetchone()["c"]
+        assert outbox_count == 2, f"expected 2 outbox rows, got {outbox_count}"
+    finally:
+        conn.close()
