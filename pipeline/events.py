@@ -1,0 +1,199 @@
+"""Event clustering and confidence scoring."""
+import json
+import sqlite3
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import h3
+from rapidfuzz import fuzz
+
+from pipeline import geo
+
+SOURCE_WEIGHTS = {"official": 0.80, "weather": 0.70, "rss": 0.60, "report": 0.25, "sensor": 0.80}
+CATEGORY_SEVERITY = {"fire": "high", "security": "high", "flood": "high", "weather": "high", "accident": "medium", "protest": "medium", "utility": "medium", "health": "medium", "other": "low"}
+PRECISION_ORDER = {"unknown": 0, "area": 1, "street": 2, "exact": 3}
+H3_DISTANCE_MAX = 2
+TIME_WINDOW_MINUTES = 60
+TEXT_SIMILARITY_THRESHOLD = 75
+NEAR_DUPLICATE_THRESHOLD = 95
+ANONYMOUS_ORIGIN_CAP = 2
+CRITICAL_CONFIDENCE = 0.85
+
+def _now_iso():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+def _signal_h3_ring(h3_r7, k=2):
+    return set(h3.grid_disk(h3_r7, k))
+
+def find_candidate_events(conn, signal):
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=TIME_WINDOW_MINUTES)).isoformat(timespec="seconds")
+    rows = conn.execute("SELECT * FROM event_index WHERE state='active' AND category=? AND last_updated_at >= ?", (signal["category"], cutoff)).fetchall()
+    signal_ring = _signal_h3_ring(signal["h3_r7"], H3_DISTANCE_MAX)
+    return [r for r in rows if r["h3_r7"] in signal_ring]
+
+def merge_decision(conn, event_id, signal):
+    event_signal_rows = conn.execute(
+        "SELECT s.signal_id, s.text FROM signals s JOIN event_signals es ON s.signal_id = es.signal_id WHERE es.event_id=?",
+        (event_id,),
+    ).fetchall()
+    for row in event_signal_rows:
+        if fuzz.token_set_ratio(signal["text"] or "", row["text"] or "") >= TEXT_SIMILARITY_THRESHOLD:
+            return (True, "text_similarity")
+    signal_places = {p.lower() for p in geo.extract_place_candidates(signal["text"] or "")}
+    if signal_places:
+        for row in event_signal_rows:
+            event_places = {p.lower() for p in geo.extract_place_candidates(row["text"] or "")}
+            if signal_places & event_places:
+                return (True, "shared_place")
+    return (False, "none")
+
+def compute_origin_group(conn, event_id, signal):
+    existing = conn.execute(
+        "SELECT es.origin_group, es.added_at, s.signal_id, s.text, s.source_type "
+        "FROM event_signals es JOIN signals s ON es.signal_id = s.signal_id "
+        "WHERE es.event_id=? ORDER BY es.added_at",
+        (event_id,),
+    ).fetchall()
+    if signal["source_type"] == "report":
+        report_groups = {}
+        for row in existing:
+            if row["source_type"] == "report":
+                report_groups.setdefault(row["origin_group"], row["added_at"])
+        if len(report_groups) >= ANONYMOUS_ORIGIN_CAP:
+            return min(report_groups, key=lambda k: report_groups[k])
+    for row in existing:
+        if fuzz.token_set_ratio(signal["text"] or "", row["text"] or "") >= NEAR_DUPLICATE_THRESHOLD:
+            return row["origin_group"]
+    return signal["signal_id"]
+
+def compute_confidence(conn, event_id):
+    rows = conn.execute(
+        "SELECT es.origin_group, s.source_type, es.added_at "
+        "FROM event_signals es JOIN signals s ON es.signal_id = s.signal_id "
+        "WHERE es.event_id=? ORDER BY es.added_at",
+        (event_id,),
+    ).fetchall()
+    seen = {}
+    for row in rows:
+        if row["origin_group"] not in seen:
+            seen[row["origin_group"]] = SOURCE_WEIGHTS.get(row["source_type"], 0.25)
+    if not seen:
+        return 0.0
+    product = 1.0
+    for w in seen.values():
+        product *= (1.0 - w)
+    return round(1.0 - product, 4)
+
+def compute_severity(category, confidence):
+    base = CATEGORY_SEVERITY.get(category, "low")
+    if base == "high" and confidence >= CRITICAL_CONFIDENCE:
+        return "critical"
+    return base
+
+def _material_check(old_severity, old_precision, old_category, new_severity, new_precision, new_category):
+    reasons = []
+    if new_severity != old_severity:
+        reasons.append(f"severity: {old_severity} -> {new_severity}")
+    if PRECISION_ORDER.get(new_precision, 0) > PRECISION_ORDER.get(old_precision, 0):
+        reasons.append(f"precision: {old_precision} -> {new_precision}")
+    if new_category != old_category:
+        reasons.append(f"category: {old_category} -> {new_category}")
+    return (bool(reasons), "; ".join(reasons) if reasons else "none")
+
+def _build_brief(category, confidence, signal_count, material, material_reason):
+    return json.dumps({
+        "headline": f"{category} (conf {confidence:.2f}, {signal_count} source{'s' if signal_count != 1 else ''})",
+        "source_count": signal_count,
+        "signal_ids": [],
+        "last_material_change": material,
+        "material_reason": material_reason,
+    })
+
+def create_event(conn, signal) -> dict:
+    event_id = str(uuid.uuid4())
+    now = _now_iso()
+    confidence = SOURCE_WEIGHTS.get(signal["source_type"], 0.25)
+    severity = compute_severity(signal["category"], confidence)
+    brief = _build_brief(signal["category"], confidence, 1, True, "initial")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute(
+            "INSERT INTO events (event_id, version, tenant_id, category, severity, "
+            "confidence, h3_r8, h3_r7, location_precision, brief, state, "
+            "first_seen_at, last_updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (event_id, 1, "local", signal["category"], severity, confidence,
+             signal["h3_r8"], signal["h3_r7"], signal["geo_precision"] or "unknown",
+             brief, "active", signal["ingested_at"], now),
+        )
+        conn.execute(
+            "INSERT INTO event_index (event_id, current_version, tenant_id, category, "
+            "severity, confidence, h3_r7, state, first_seen_at, last_updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (event_id, 1, "local", signal["category"], severity, confidence,
+             signal["h3_r7"], "active", signal["ingested_at"], now),
+        )
+        conn.execute("INSERT INTO event_signals (signal_id, event_id, origin_group, added_at) VALUES (?,?,?,?)",
+                     (signal["signal_id"], event_id, signal["signal_id"], now))
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return {"event_id": event_id, "version": 1, "is_new": True}
+
+def add_signal_to_event(conn, event_id: str, signal) -> dict:
+    prev = conn.execute(
+        "SELECT version, severity, location_precision, category "
+        "FROM events WHERE event_id=? ORDER BY version DESC LIMIT 1",
+        (event_id,),
+    ).fetchone()
+    prev_version = prev["version"]
+    origin_group = compute_origin_group(conn, event_id, signal)
+    now = _now_iso()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("INSERT INTO event_signals (signal_id, event_id, origin_group, added_at) VALUES (?,?,?,?)",
+                     (signal["signal_id"], event_id, origin_group, now))
+        new_confidence = compute_confidence(conn, event_id)
+        new_severity = compute_severity(signal["category"], new_confidence)
+        old_precision = prev["location_precision"]
+        new_precision = signal["geo_precision"] or "unknown"
+        precision_to_store = new_precision if PRECISION_ORDER.get(new_precision, 0) > PRECISION_ORDER.get(old_precision, 0) else old_precision
+        material, reason = _material_check(
+            prev["severity"], prev["location_precision"], prev["category"],
+            new_severity, precision_to_store, signal["category"],
+        )
+        new_version = prev_version + 1
+        signal_count = conn.execute("SELECT COUNT(*) AS c FROM event_signals WHERE event_id=?", (event_id,)).fetchone()["c"]
+        brief = _build_brief(signal["category"], new_confidence, signal_count, material, reason)
+        conn.execute(
+            "INSERT INTO events (event_id, version, tenant_id, category, severity, "
+            "confidence, h3_r8, h3_r7, location_precision, brief, state, "
+            "first_seen_at, last_updated_at) "
+            "SELECT event_id, ?, tenant_id, ?, ?, ?, h3_r8, h3_r7, ?, ?, state, "
+            "first_seen_at, ? FROM events WHERE event_id=? AND version=?",
+            (new_version, signal["category"], new_severity, new_confidence,
+             precision_to_store, brief, now, event_id, prev_version),
+        )
+        conn.execute(
+            "UPDATE event_index SET current_version=?, severity=?, confidence=?, "
+            "last_updated_at=? WHERE event_id=?",
+            (new_version, new_severity, new_confidence, now, event_id),
+        )
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return {"event_id": event_id, "version": new_version, "is_new": False, "material": material}
+
+def assign_to_event(conn, signal):
+    if signal["h3_r7"] is None:
+        return {"event_id": None, "reason": "unlocated"}
+    existing = conn.execute("SELECT event_id FROM event_signals WHERE signal_id=?", (signal["signal_id"],)).fetchone()
+    if existing:
+        return {"event_id": existing["event_id"], "already_assigned": True}
+    candidates = find_candidate_events(conn, signal)
+    for candidate in candidates:
+        merged, _reason = merge_decision(conn, candidate["event_id"], signal)
+        if merged:
+            return add_signal_to_event(conn, candidate["event_id"], signal)
+    return create_event(conn, signal)

@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 
 from pipeline.locate import locate
 from pipeline.classify import classify
+from pipeline import events
 
 
 async def process_signal(conn: sqlite3.Connection, signal: sqlite3.Row) -> None:
@@ -28,6 +29,10 @@ async def process_signal(conn: sqlite3.Connection, signal: sqlite3.Row) -> None:
     await asyncio.to_thread(
         _write_back, conn, signal["signal_id"], location, category, confidence, extras
     )
+    updated = conn.execute(
+        "SELECT * FROM signals WHERE signal_id=?", (signal["signal_id"],)
+    ).fetchone()
+    await asyncio.to_thread(events.assign_to_event, conn, updated)
 
 
 def _write_back(conn, signal_id, location, category, confidence, extras):
