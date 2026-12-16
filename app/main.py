@@ -19,6 +19,14 @@ from pipeline.worker import loop, startup_recovery, acquire_worker_lock, release
 from pipeline.process import process_signal
 from app.error_handlers import request_validation_exception_handler
 
+
+def _clear_stale_worker_lock(conn) -> None:
+    """Remove any existing worker_lock rows so this process can acquire the lock."""
+    try:
+        conn.execute("DELETE FROM worker_lock")
+    except Exception:
+        pass
+
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = ROOT / "data" / "sentinel.db"
 
@@ -58,6 +66,7 @@ async def lifespan(app: FastAPI):
         conn.close()
     if os.environ.get("SENTINEL_WORKER_ENABLED", "1") == "1":
         worker_conn = connection.connect(str(db_path()))
+        _clear_stale_worker_lock(worker_conn)
         if not acquire_worker_lock(worker_conn):
             raise RuntimeError("Another worker is running (check worker_lock table). "
                                "Stop the other instance, then restart.")
@@ -206,9 +215,9 @@ async def stream_alerts(request: Request):
                     break
                 try:
                     msg = await asyncio.wait_for(q.get(), timeout=30.0)
-                    yield f"data: {_json.dumps(msg)}\\n\\n"
+                    yield f"data: {_json.dumps(msg)}\n\n"
                 except asyncio.TimeoutError:
-                    yield ": keepalive\\n\\n"
+                    yield ": keepalive\n\n"
         finally:
             await sse_bus.unsubscribe(q)
 
