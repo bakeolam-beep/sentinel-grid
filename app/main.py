@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
+import psutil
 
 from db import connection
 from ingest import report as report_mod
@@ -21,11 +22,12 @@ from app.error_handlers import request_validation_exception_handler
 
 
 def _clear_stale_worker_lock(conn) -> None:
-    """Remove any existing worker_lock rows so this process can acquire the lock."""
-    try:
-        conn.execute("DELETE FROM worker_lock")
-    except Exception:
-        pass
+    """Remove a stale lock left by a dead process. No-op if lock is held by a live process."""
+    row = conn.execute("SELECT pid FROM worker_lock WHERE id=1").fetchone()
+    if row is None:
+        return
+    if not psutil.pid_exists(row["pid"]):
+        conn.execute("DELETE FROM worker_lock WHERE id=1")
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = ROOT / "data" / "sentinel.db"

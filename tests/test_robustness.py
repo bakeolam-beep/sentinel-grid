@@ -1,6 +1,7 @@
 """Robustness test suite for clustering and event system."""
 import asyncio
 import json
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -278,17 +279,25 @@ def test_anonymous_origins_capped_at_two_explicit(tmp_path):
 
 
 # GROUP E: Worker concurrency (subprocess)
+def _free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
 def test_second_worker_refused(tmp_path):
-    """Start a server on port 8999, then try a second on 8998; the second
-    should fail because worker_lock is held by the first."""
-    port1 = 8999
-    port2 = 8998
-    p1 = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "app.main:app", "--port", str(port1)],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        cwd=str(Path(__file__).resolve().parent.parent),
-    )
+    """Start a server on one free port, then try a second on another
+    free port; the second should fail because worker_lock is held by
+    the first."""
+    port1 = _free_port()
+    port2 = _free_port()
+    p1 = None
+    p2 = None
     try:
+        p1 = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "app.main:app", "--port", str(port1)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            cwd=str(Path(__file__).resolve().parent.parent),
+        )
         healthy = False
         for _ in range(30):
             if p1.poll() is not None:
@@ -307,18 +316,27 @@ def test_second_worker_refused(tmp_path):
             cwd=str(Path(__file__).resolve().parent.parent),
         )
         try:
-            p2.wait(timeout=35)
+            p2.wait(timeout=30)
             stderr2 = p2.stderr.read().decode(errors="replace")
             assert p2.returncode != 0, "Second server unexpectedly succeeded"
+            if "10048" in stderr2 or "only one usage" in stderr2:
+                pytest.fail(f"environmental: port {port2} was occupied; test cannot run")
             assert "Another worker is running" in stderr2, f"Unexpected stderr: {stderr2}"
         except subprocess.TimeoutExpired:
-            pytest.skip("second server did not exit within 35s")
+            pytest.skip("second server did not exit within 30s")
     finally:
-        p1.terminate()
-        try:
-            p1.wait(timeout=5)
-        except subprocess.TimeoutExpired:
+        if p2 is not None and p2.poll() is None:
+            p2.kill()
+            try:
+                p2.wait(timeout=3)
+            except Exception:
+                pass
+        if p1 is not None and p1.poll() is None:
             p1.kill()
+            try:
+                p1.wait(timeout=3)
+            except Exception:
+                pass
 
 
 # GROUP F: Throughput benchmark
