@@ -5,6 +5,9 @@ import sqlite3
 from pathlib import Path
 from typing import Optional
 
+from dotenv import load_dotenv
+load_dotenv()
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -74,6 +77,10 @@ async def lifespan(app: FastAPI):
                                "Stop the other instance, then restart.")
         recovered = startup_recovery(worker_conn)
         print(f"worker: recovered {recovered} claimed signals to pending")
+        if os.environ.get("TELEGRAM_BOT_TOKEN") and os.environ.get("TELEGRAM_CHAT_ID"):
+            print("telegram: configured, deliveries enabled")
+        else:
+            print("telegram: not configured, telegram channel will be stubbed")
         stop = asyncio.Event()
         worker_task = asyncio.create_task(loop(worker_conn, process_signal, stop))
         outbox_stop = asyncio.Event()

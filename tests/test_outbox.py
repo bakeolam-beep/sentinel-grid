@@ -163,3 +163,210 @@ def test_loop_skips_future_rows(tmp_path):
     sent_rows = conn.execute(
         "SELECT COUNT(*) AS c FROM outbox WHERE sent_at IS NOT NULL").fetchone()["c"]
     assert sent_rows == 0, f"expected 0 sent rows, got {sent_rows}"
+
+
+# --- Telegram delivery tests ---
+
+def test_telegram_configured_returns_none_when_unset(tmp_path, monkeypatch):
+    from pipeline import outbox
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    assert outbox._telegram_configured() == (None, None)
+
+
+def test_telegram_configured_returns_token_when_set(tmp_path, monkeypatch):
+    from pipeline import outbox
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:ABC")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-1001234567890")
+    token, chat_id = outbox._telegram_configured()
+    assert token == "123456:ABC"
+    assert chat_id == "-1001234567890"
+
+
+def test_deliver_telegram_falls_back_when_unconfigured(tmp_path, monkeypatch):
+    from pipeline import outbox
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    conn = _fresh_conn(tmp_path)
+    _insert_event_and_zone(conn)
+    _insert_alert(conn, channel="telegram")
+    row = conn.execute("SELECT * FROM outbox WHERE id=1").fetchone()
+    alert_row = conn.execute("SELECT * FROM alerts WHERE alert_id=?", (row["alert_id"],)).fetchone()
+    asyncio.run(outbox._deliver_telegram(conn, alert_row, row))  # type: ignore
+    outbox_row = conn.execute("SELECT * FROM outbox WHERE id=1").fetchone()
+    assert outbox_row["last_error"] == "telegram_not_configured"
+    assert outbox_row["attempts"] == 1
+
+
+def test_deliver_telegram_success_marks_sent(tmp_path, monkeypatch):
+    from pipeline import outbox
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:ABC")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-1001234567890")
+    conn = _fresh_conn(tmp_path)
+    _insert_event_and_zone(conn)
+    _insert_alert(conn, channel="telegram")
+    row = conn.execute("SELECT * FROM outbox WHERE id=1").fetchone()
+    alert_row = conn.execute("SELECT * FROM alerts WHERE alert_id=?", (row["alert_id"],)).fetchone()
+    # Mock _send_telegram to return success
+    async def fake_send_telegram(token, chat_id, text):
+        return (True, None, None)
+    monkeypatch.setattr(outbox, "_send_telegram", fake_send_telegram)
+    asyncio.run(outbox._deliver_telegram(conn, alert_row, row))  # type: ignore
+    outbox_row = conn.execute("SELECT * FROM outbox WHERE id=1").fetchone()
+    assert outbox_row["sent_at"] is not None
+    assert outbox_row["attempts"] == 1
+    assert outbox_row["last_error"] is None
+
+
+def test_deliver_telegram_429_schedules_retry(tmp_path, monkeypatch):
+    from pipeline import outbox
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:ABC")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-1001234567890")
+    conn = _fresh_conn(tmp_path)
+    _insert_event_and_zone(conn)
+    _insert_alert(conn, channel="telegram")
+    row = conn.execute("SELECT * FROM outbox WHERE id=1").fetchone()
+    alert_row = conn.execute("SELECT * FROM alerts WHERE alert_id=?", (row["alert_id"],)).fetchone()
+    # Mock _send_telegram to return rate limited with retry_after=42
+    async def fake_send_telegram(token, chat_id, text):
+        return (False, "telegram_rate_limited", 42)
+    monkeypatch.setattr(outbox, "_send_telegram", fake_send_telegram)
+    asyncio.run(outbox._deliver_telegram(conn, alert_row, row))  # type: ignore
+    outbox_row = conn.execute("SELECT * FROM outbox WHERE id=1").fetchone()
+    assert outbox_row["sent_at"] is None
+    assert outbox_row["attempts"] == 1
+    assert outbox_row["last_error"] == "telegram_rate_limited"
+    # next_attempt_at should be ~42s in the future
+    next_at_str = outbox_row["next_attempt_at"]
+    assert next_at_str != outbox.NEVER_RETRY_ISO
+    from datetime import datetime, timezone
+    next_at = datetime.fromisoformat(next_at_str)
+    now = datetime.now(timezone.utc)
+    delta = (next_at - now).total_seconds()
+    assert 30 < delta < 50, f"retry_after delta={delta}, expected ~42s"
+
+
+def test_deliver_telegram_500_marks_failed(tmp_path, monkeypatch):
+    from pipeline import outbox
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:ABC")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-1001234567890")
+    conn = _fresh_conn(tmp_path)
+    _insert_event_and_zone(conn)
+    _insert_alert(conn, channel="telegram")
+    row = conn.execute("SELECT * FROM outbox WHERE id=1").fetchone()
+    alert_row = conn.execute("SELECT * FROM alerts WHERE alert_id=?", (row["alert_id"],)).fetchone()
+    # Mock _send_telegram to return http 500 error
+    async def fake_send_telegram(token, chat_id, text):
+        return (False, "telegram_http_500", None)
+    monkeypatch.setattr(outbox, "_send_telegram", fake_send_telegram)
+    asyncio.run(outbox._deliver_telegram(conn, alert_row, row))  # type: ignore
+    outbox_row = conn.execute("SELECT * FROM outbox WHERE id=1").fetchone()
+    assert outbox_row["sent_at"] is None
+    assert outbox_row["attempts"] == 1
+    assert outbox_row["last_error"].startswith("telegram_http_500")
+
+
+def test_deliver_telegram_network_error_marks_failed(tmp_path, monkeypatch):
+    from pipeline import outbox
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:ABC")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-1001234567890")
+    conn = _fresh_conn(tmp_path)
+    _insert_event_and_zone(conn)
+    _insert_alert(conn, channel="telegram")
+    row = conn.execute("SELECT * FROM outbox WHERE id=1").fetchone()
+    alert_row = conn.execute("SELECT * FROM alerts WHERE alert_id=?", (row["alert_id"],)).fetchone()
+    # Mock _send_telegram to raise network error
+    import httpx
+    async def fake_send_telegram(token, chat_id, text):
+        raise httpx.ConnectError("Connection refused")
+    monkeypatch.setattr(outbox, "_send_telegram", fake_send_telegram)
+    asyncio.run(outbox._deliver_telegram(conn, alert_row, row))  # type: ignore
+    outbox_row = conn.execute("SELECT * FROM outbox WHERE id=1").fetchone()
+    assert outbox_row["sent_at"] is None
+    assert outbox_row["attempts"] == 1
+    assert outbox_row["last_error"].startswith("telegram_network_error")
+
+
+def test_telegram_message_format_contains_essential_fields(tmp_path, monkeypatch):
+    from pipeline import outbox
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:ABC")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-1001234567890")
+    conn = _fresh_conn(tmp_path)
+    _insert_event_and_zone(conn)
+
+    # Create an event with brief
+    eid = "evt-test-format"
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    conn.execute(
+        "INSERT INTO events (event_id, version, tenant_id, category, severity, "
+        "confidence, h3_r8, h3_r7, location_precision, brief, state, "
+        "first_seen_at, last_updated_at) VALUES (?, ?, 'local', 'fire', 'high', ?, "
+        "'r8x', 'r7x', 'exact', '{\"headline\": \"fire on Main Street\"}', 'active', ?, ?)",
+        (eid, 1, 0.8, now, now),
+    )
+    # Create zone
+    zid = "zone-format"
+    conn.execute(
+        "INSERT INTO watch_zones (zone_id, tenant_id, name, polygon_geojson, "
+        "categories, threshold, timezone, created_at) VALUES (?, 'local', 'Test Zone', "
+        "?, 'fire', 0.5, 'UTC', ?)",
+        (zid, json.dumps({"type": "Polygon", "coordinates": []}), now),
+    )
+
+    event = conn.execute("SELECT * FROM events WHERE event_id=?", (eid,)).fetchone()
+    zone = conn.execute("SELECT * FROM watch_zones WHERE zone_id=?", (zid,)).fetchone()
+    alert_row = conn.execute("SELECT * FROM alerts WHERE event_id=?", (eid,)).fetchone()
+    # Pass alert row with needed fields
+    alert_with_event = type('obj', (object,), {
+        "event_id": eid, "version": 1, "zone_id": zid,
+        "event_id": eid  # needed by _deliver_telegram
+    })()
+
+    # Pass an alert dict-like object that _deliver_telegram expects
+    # Actually _deliver_telegram uses alert["event_id"] and alert["version"]
+    # Let's just create a proper alert row
+    alert_row = conn.execute("SELECT * FROM alerts WHERE alert_id='alert-1'").fetchone()
+
+    text = outbox._format_telegram_message(event, zone, alert_row)
+    assert "FIRE" in text, f"expected FIRE in message, got: {text}"
+    assert "Test Zone" in text, f"expected Test Zone in message, got: {text}"
+    # confidence should be present as a number with .2f format
+    assert "0.80" in text, f"expected confidence in message, got: {text}"
+    # event_id[:8] = "evt-test"
+    assert "evt-test" in text, f"expected event_id short in message, got: {text}"
+
+
+def test_telegram_message_escapes_html(tmp_path, monkeypatch):
+    from pipeline import outbox
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:ABC")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-1001234567890")
+    conn = _fresh_conn(tmp_path)
+    _insert_event_and_zone(conn)
+
+    # Create event
+    eid = "evt-escape"
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    conn.execute(
+        "INSERT INTO events (event_id, version, tenant_id, category, severity, "
+        "confidence, h3_r8, h3_r7, location_precision, brief, state, "
+        "first_seen_at, last_updated_at) VALUES (?, ?, 'local', 'fire', 'high', ?, "
+        "'r8x', 'r7x', 'exact', '{\"headline\": \"test\"}', 'active', ?, ?)",
+        (eid, 1, 0.8, now, now),
+    )
+
+    # Create zone with HTML in name
+    zid = "zone-escape"
+    conn.execute(
+        "INSERT INTO watch_zones (zone_id, tenant_id, name, polygon_geojson, "
+        "categories, threshold, timezone, created_at) VALUES (?, 'local', '<script>evil</script>', "
+        "?, 'fire', 0.5, 'UTC', ?)",
+        (zid, json.dumps({"type": "Polygon", "coordinates": []}), now),
+    )
+
+    event = conn.execute("SELECT * FROM events WHERE event_id=?", (eid,)).fetchone()
+    zone = conn.execute("SELECT * FROM watch_zones WHERE zone_id=?", (zid,)).fetchone()
+    alert_row = conn.execute("SELECT * FROM alerts WHERE event_id=?", (eid,)).fetchone()
+
+    text = outbox._format_telegram_message(event, zone, alert_row)
+    assert "&lt;script&gt;" in text, f"expected escaped script in message, got: {text}"
+    assert "<script>" not in text, f"unexpected unescaped script in message: {text}"
