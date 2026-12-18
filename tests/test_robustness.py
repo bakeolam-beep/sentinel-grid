@@ -271,7 +271,8 @@ def test_anonymous_origins_capped_at_two_explicit(tmp_path):
                           (r1["event_id"], r1["event_id"])).fetchone()
         assert abs(ev["confidence"] - 0.4375) < 1e-9, f"expected confidence 0.4375, got {ev['confidence']}"
         brief = json.loads(conn.execute("SELECT brief FROM events WHERE event_id=? AND version=5", (r1["event_id"],)).fetchone()["brief"])
-        assert brief["source_count"] == 5, f"expected source_count 5, got {brief['source_count']}"
+        assert brief["signal_count"] == 5, f"expected signal_count 5, got {brief['signal_count']}"
+        assert brief["origin_count"] == 2, f"expected origin_count 2, got {brief['origin_count']}"
     finally:
         conn.close()
 
