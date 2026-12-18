@@ -102,11 +102,61 @@ def _material_check(old_severity, old_precision, old_category, new_severity, new
         reasons.append(f"category: {old_category} -> {new_category}")
     return (bool(reasons), "; ".join(reasons) if reasons else "none")
 
-def _build_brief(category, confidence, signal_count, material, material_reason):
+def _build_brief(conn, event_id, category, confidence,
+                 material: bool, material_reason: str) -> str:
+    """Return JSON string with complete origin audit trail.
+    Queries event_signals JOIN signals for this event_id.
+    Computes:
+      - signal_ids: list[str] — all signals in the event, ordered by added_at
+      - signal_count: int — len(signal_ids)
+      - origins: list[dict] — one per distinct origin_group, ordered by first added_at
+          each dict: {"origin_group": str, "weight": float,
+                      "source_types": list[str], "signal_count": int}
+          weight = SOURCE_WEIGHTS.get(first_signal_source_type_in_group, 0.25)
+          source_types = sorted unique source_types across signals in this origin
+          signal_count = signals in this origin group
+      - origin_count: int — len(origins)
+    headline format:
+      f"{category} (conf {confidence:.2f}, "
+      f"{signal_count} signal{'s' if signal_count != 1 else ''}, "
+      f"{origin_count} origin{'s' if origin_count != 1 else ''})"
+    """
+    rows = conn.execute(
+        "SELECT es.origin_group, s.source_type, es.added_at, s.signal_id "
+        "FROM event_signals es JOIN signals s ON s.signal_id = es.signal_id "
+        "WHERE es.event_id=? ORDER BY es.added_at",
+        (event_id,),
+    ).fetchall()
+    signal_ids = [row["signal_id"] for row in rows]
+    signal_count = len(signal_ids)
+    # Group by origin_group, preserving order of first added_at
+    origin_groups = []
+    seen = set()
+    for row in rows:
+        og = row["origin_group"]
+        if og not in seen:
+            seen.add(og)
+            # Collect all signals in this origin group
+            group_signals = [r for r in rows if r["origin_group"] == og]
+            first = group_signals[0]
+            weight = SOURCE_WEIGHTS.get(first["source_type"], 0.25)
+            source_types = sorted({r["source_type"] for r in group_signals})
+            origin_groups.append({
+                "origin_group": og,
+                "weight": weight,
+                "source_types": source_types,
+                "signal_count": len(group_signals),
+            })
+    origin_count = len(origin_groups)
+    headline = f"{category} (conf {confidence:.2f}, " \
+               f"{signal_count} signal{'s' if signal_count != 1 else ''}, " \
+               f"{origin_count} origin{'s' if origin_count != 1 else ''})"
     return json.dumps({
-        "headline": f"{category} (conf {confidence:.2f}, {signal_count} source{'s' if signal_count != 1 else ''})",
-        "source_count": signal_count,
-        "signal_ids": [],
+        "headline": headline,
+        "signal_count": signal_count,
+        "origin_count": origin_count,
+        "origins": origin_groups,
+        "signal_ids": signal_ids,
         "last_material_change": material,
         "material_reason": material_reason,
     })
@@ -116,7 +166,6 @@ def create_event(conn, signal) -> dict:
     now = _now_iso()
     confidence = SOURCE_WEIGHTS.get(signal["source_type"], 0.25)
     severity = compute_severity(signal["category"], confidence)
-    brief = _build_brief(signal["category"], confidence, 1, True, "initial")
     conn.execute("BEGIN IMMEDIATE")
     try:
         conn.execute(
@@ -125,7 +174,7 @@ def create_event(conn, signal) -> dict:
             "first_seen_at, last_updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (event_id, 1, "local", signal["category"], severity, confidence,
              signal["h3_r8"], signal["h3_r7"], signal["geo_precision"] or "unknown",
-             brief, "active", signal["ingested_at"], now),
+             "{}", "active", signal["ingested_at"], now),
         )
         conn.execute(
             "INSERT INTO event_index (event_id, current_version, tenant_id, category, "
@@ -136,6 +185,11 @@ def create_event(conn, signal) -> dict:
         )
         conn.execute("INSERT INTO event_signals (signal_id, event_id, origin_group, added_at) VALUES (?,?,?,?)",
                      (signal["signal_id"], event_id, signal["signal_id"], now))
+        brief = _build_brief(conn, event_id, signal["category"], confidence, True, "initial")
+        conn.execute(
+            "UPDATE events SET brief=? WHERE event_id=? AND version=1",
+            (brief, event_id),
+        )
         conn.execute("COMMIT")
     except Exception:
         conn.execute("ROLLBACK")
@@ -165,8 +219,7 @@ def add_signal_to_event(conn, event_id: str, signal) -> dict:
             new_severity, precision_to_store, signal["category"],
         )
         new_version = prev_version + 1
-        signal_count = conn.execute("SELECT COUNT(*) AS c FROM event_signals WHERE event_id=?", (event_id,)).fetchone()["c"]
-        brief = _build_brief(signal["category"], new_confidence, signal_count, material, reason)
+        brief = _build_brief(conn, event_id, signal["category"], new_confidence, material, reason)
         conn.execute(
             "INSERT INTO events (event_id, version, tenant_id, category, severity, "
             "confidence, h3_r8, h3_r7, location_precision, brief, state, "

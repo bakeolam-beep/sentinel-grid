@@ -495,3 +495,97 @@ def test_maybe_create_alerts_idempotent(tmp_path):
         assert outbox_count == 2, f"expected 2 outbox rows, got {outbox_count}"
     finally:
         conn.close()
+
+
+def test_brief_signal_ids_populated(tmp_path):
+    """Event from one signal: signal_ids populated, signal_count=1, origin_count=1."""
+    conn = _fresh_conn(tmp_path)
+    try:
+        signal = _make_signal(conn, text="fire on Main Street")
+        result = events.assign_to_event(conn, signal)
+        assert result["is_new"] is True
+        brief = json.loads(conn.execute(
+            "SELECT brief FROM events WHERE event_id=? AND version=1",
+            (result["event_id"],),
+        ).fetchone()["brief"])
+        assert brief["signal_ids"] == [signal["signal_id"]]
+        assert brief["signal_count"] == 1
+        assert brief["origin_count"] == 1
+        assert len(brief["origins"]) == 1
+    finally:
+        conn.close()
+
+
+def test_brief_origin_count_distinct_when_text_different(tmp_path):
+    """Two signals with different text merge via shared place but have different origins."""
+    conn = _fresh_conn(tmp_path)
+    try:
+        s1 = _make_signal(conn, text="fire near Lagos market", source_type="report")
+        r1 = events.assign_to_event(conn, s1)
+        s2 = _make_signal(conn, text="fire at Lagos plaza", source_type="report")
+        r2 = events.assign_to_event(conn, s2)
+        assert r2["is_new"] is False
+        assert r2["version"] == 2
+        brief = json.loads(conn.execute(
+            "SELECT brief FROM events WHERE event_id=? AND version=2",
+            (r1["event_id"],),
+        ).fetchone()["brief"])
+        assert brief["signal_count"] == 2
+        assert brief["origin_count"] == 2
+        assert len(brief["origins"]) == 2
+        for orig in brief["origins"]:
+            assert orig["weight"] == 0.25
+    finally:
+        conn.close()
+
+
+def test_brief_origin_count_collapsed_when_near_duplicate(tmp_path):
+    """Two signals with identical text near-dup (>=95 similarity) merge into one origin."""
+    conn = _fresh_conn(tmp_path)
+    try:
+        s1 = _make_signal(conn, text="fire on Main Street")
+        r1 = events.assign_to_event(conn, s1)
+        s2 = _make_signal(conn, text="fire on Main Street")
+        r2 = events.assign_to_event(conn, s2)
+        assert r2["is_new"] is False
+        assert r2["version"] == 2
+        brief = json.loads(conn.execute(
+            "SELECT brief FROM events WHERE event_id=? AND version=2",
+            (r1["event_id"],),
+        ).fetchone()["brief"])
+        assert brief["signal_count"] == 2
+        assert brief["origin_count"] == 1
+        assert len(brief["origins"]) == 1
+        assert brief["origins"][0]["signal_count"] == 2
+    finally:
+        conn.close()
+
+
+def test_brief_mixed_source_types_two_origins(tmp_path):
+    """Three signals: two reports with different text and one rss, all merged same event via shared place."""
+    conn = _fresh_conn(tmp_path)
+    try:
+        s1 = _make_signal(conn, text="Lagos fire on Main Street", source_type="report")
+        r1 = events.assign_to_event(conn, s1)
+        s2 = _make_signal(conn, text="Lagos explosion at Central Station", source_type="report")
+        r2 = events.assign_to_event(conn, s2)
+        s3 = _make_signal(conn, text="Lagos flood in Downtown", source_type="rss")
+        r3 = events.assign_to_event(conn, s3)
+        assert r3["version"] == 3
+        brief = json.loads(conn.execute(
+            "SELECT brief FROM events WHERE event_id=? AND version=3",
+            (r1["event_id"],),
+        ).fetchone()["brief"])
+        assert brief["origin_count"] == 3
+        assert len(brief["origins"]) == 3
+        weights = sorted([o["weight"] for o in brief["origins"]])
+        assert 0.25 in weights
+        assert 0.6 in weights
+        conf_row = conn.execute(
+            "SELECT confidence FROM events WHERE event_id=? AND version=3",
+            (r1["event_id"],),
+        ).fetchone()
+        expected_conf = events.compute_confidence(conn, r1["event_id"])
+        assert abs(conf_row["confidence"] - expected_conf) < 1e-9
+    finally:
+        conn.close()
