@@ -11,6 +11,12 @@ from pipeline import events
 
 
 async def process_signal(conn: sqlite3.Connection, signal: sqlite3.Row) -> None:
+    existing = conn.execute(
+        "SELECT processed_at FROM signals WHERE signal_id=?", (signal["signal_id"],)
+    ).fetchone()
+    if existing and existing["processed_at"]:
+        return
+
     t0 = time.monotonic()
     location = await locate(conn, signal)
     t1 = time.monotonic()

@@ -164,9 +164,16 @@ def _format_telegram_message(event, zone, alert) -> str:
     severity_esc = html.escape(severity, quote=False)
     event_id_short = html.escape(event["event_id"][:8], quote=False)
     first_seen = html.escape(str(event["first_seen_at"]), quote=False)
+    # Place from brief
+    place = brief.get("place")
+    if place:
+        place_esc = html.escape(str(place), quote=False)
+        location_line = f"📍 {place_esc} · {zone_esc}"
+    else:
+        location_line = f"📍 {zone_esc}"
     text = (
         f"{emoji} <b>{category_esc}</b> · {severity_esc}\n"
-        f"📍 {zone_esc}\n"
+        f"{location_line}\n"
         f"📊 Confidence {event['confidence']:.2f}\n"
         f"🕐 {first_seen}\n\n"
         f"{headline_esc}\n"

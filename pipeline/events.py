@@ -10,6 +10,7 @@ from rapidfuzz import fuzz
 from pipeline import geo
 from pipeline import zones as zones_module
 from pipeline import sse_bus
+from ingest import geocoder
 
 SOURCE_WEIGHTS = {"official": 0.80, "weather": 0.70, "rss": 0.60, "report": 0.25, "sensor": 0.80}
 CATEGORY_SEVERITY = {"fire": "high", "security": "high", "flood": "high", "weather": "high", "accident": "medium", "protest": "medium", "utility": "medium", "health": "medium", "other": "low"}
@@ -151,6 +152,38 @@ def _build_brief(conn, event_id, category, confidence,
     headline = f"{category} (conf {confidence:.2f}, " \
                f"{signal_count} signal{'s' if signal_count != 1 else ''}, " \
                f"{origin_count} origin{'s' if origin_count != 1 else ''})"
+    # Reuse place from previous version's brief if available.
+    # Filter with LIKE to skip placeholder briefs (the "{}" written
+    # temporarily during create_event).
+    place = None
+    prev = conn.execute(
+        "SELECT brief FROM events WHERE event_id = ? "
+        "AND brief LIKE '%\"place\"%' ORDER BY version DESC LIMIT 1",
+        (event_id,),
+    ).fetchone()
+    if prev is not None:
+        try:
+            prev_brief = json.loads(prev["brief"])
+            if isinstance(prev_brief, dict):
+                place = prev_brief.get("place")
+        except Exception:
+            place = None
+
+    # If no previous place, compute fresh from the first signal's coords.
+    if not place:
+        first_sig = conn.execute(
+            "SELECT s.lat, s.lon FROM event_signals es "
+            "JOIN signals s ON es.signal_id = s.signal_id "
+            "WHERE es.event_id = ? ORDER BY es.added_at LIMIT 1",
+            (event_id,),
+        ).fetchone()
+        if first_sig is not None and first_sig["lat"] is not None \
+                and first_sig["lon"] is not None:
+            place = geocoder.reverse_geocode(
+                conn, first_sig["lat"], first_sig["lon"]
+            )
+            if place is None:
+                place = f"{first_sig['lat']:.4f}, {first_sig['lon']:.4f}"
     return json.dumps({
         "headline": headline,
         "signal_count": signal_count,
@@ -159,6 +192,7 @@ def _build_brief(conn, event_id, category, confidence,
         "signal_ids": signal_ids,
         "last_material_change": material,
         "material_reason": material_reason,
+        "place": place,
     })
 
 def create_event(conn, signal) -> dict:

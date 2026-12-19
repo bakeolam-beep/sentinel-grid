@@ -589,3 +589,87 @@ def test_brief_mixed_source_types_two_origins(tmp_path):
         assert abs(conf_row["confidence"] - expected_conf) < 1e-9
     finally:
         conn.close()
+
+
+def test_brief_includes_place_from_reverse_geocode(tmp_path, monkeypatch):
+    from ingest import geocoder
+    monkeypatch.setattr(geocoder, "reverse_geocode", lambda conn, lat, lon: "Abuja, Nigeria")
+    conn = _fresh_conn(tmp_path)
+    try:
+        signal = _make_signal(conn, text="fire on Main Street", lat=9.05, lon=7.45)
+        result = events.assign_to_event(conn, signal)
+        assert result["is_new"] is True
+        brief = json.loads(conn.execute(
+            "SELECT brief FROM events WHERE event_id=? AND version=1",
+            (result["event_id"],),
+        ).fetchone()["brief"])
+        assert brief["place"] == "Abuja, Nigeria"
+    finally:
+        conn.close()
+
+
+def test_brief_place_falls_back_to_coords(tmp_path, monkeypatch):
+    from ingest import geocoder
+    monkeypatch.setattr(geocoder, "reverse_geocode", lambda conn, lat, lon: None)
+    conn = _fresh_conn(tmp_path)
+    try:
+        signal = _make_signal(conn, text="fire on Main Street", lat=9.05, lon=7.45)
+        result = events.assign_to_event(conn, signal)
+        assert result["is_new"] is True
+        brief = json.loads(conn.execute(
+            "SELECT brief FROM events WHERE event_id=? AND version=1",
+            (result["event_id"],),
+        ).fetchone()["brief"])
+        assert brief["place"] == "9.0500, 7.4500"
+    finally:
+        conn.close()
+
+
+def test_brief_place_reused_from_previous_version(tmp_path, monkeypatch):
+    from ingest import geocoder
+    # v1: success
+    monkeypatch.setattr(geocoder, "reverse_geocode", lambda conn, lat, lon: "Abuja, Nigeria")
+    conn = _fresh_conn(tmp_path)
+    try:
+        signal1 = _make_signal(conn, text="fire on Main Street", lat=9.05, lon=7.45)
+        r1 = events.assign_to_event(conn, signal1)
+        assert r1["version"] == 1
+
+        # v2: 2nd reverse_geocode call should return None (simulate no coords)
+        call_count = {"n": 0}
+        original = geocoder.reverse_geocode
+
+        def counting_reverse(conn, lat, lon):
+            call_count["n"] += 1
+            if call_count["n"] >= 2:
+                return None
+            return "Abuja, Nigeria"
+        geocoder.reverse_geocode = counting_reverse
+
+        signal2 = _make_signal(conn, text="fire on Main Street", lat=9.05, lon=7.45)
+        r2 = events.assign_to_event(conn, signal2)
+        assert r2["version"] == 2
+
+        brief = json.loads(conn.execute(
+            "SELECT brief FROM events WHERE event_id=? AND version=2",
+            (r1["event_id"],),
+        ).fetchone()["brief"])
+        assert brief["place"] == "Abuja, Nigeria", f"expected reused, got {brief.get('place')}"
+        assert call_count["n"] == 0, f"expected 0 reverse_geocode calls (reused), got {call_count['n']}"
+    finally:
+        conn.close()
+        geocoder.reverse_geocode = original
+
+
+def test_brief_place_none_when_unlocated(tmp_path):
+    conn = _fresh_conn(tmp_path)
+    try:
+        # unlocated signal has h3_r7=None, assign_to_event returns early
+        signal = _make_signal(conn, text="fire on Main Street", lat=None, lon=None)
+        result = events.assign_to_event(conn, signal)
+        # unlocated returns {"event_id": None, "reason": "unlocated"}
+        assert result["event_id"] is None
+        # No event created, so no brief
+        assert _event_count(conn) == 0
+    finally:
+        conn.close()

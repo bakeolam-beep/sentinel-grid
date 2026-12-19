@@ -10,6 +10,9 @@ USER_AGENT = "SentinelGrid/0.1 (+local deployment)"
 MIN_INTERVAL_SECONDS = 1.0
 TIMEOUT_SECONDS = 5.0
 
+PHOTON_REVERSE_URL = "https://photon.komoot.io/reverse"
+REVERSE_TIMEOUT_SECONDS = 1.0
+
 _last_request_at: float = 0.0
 _lock = asyncio.Lock()
 
@@ -110,3 +113,40 @@ async def geocode(conn: sqlite3.Connection, query: str, language: str = "en") ->
         "display_name": display_name,
         "uncertainty_radius_m": radius,
     }
+
+
+def reverse_geocode(conn: sqlite3.Connection, lat: float, lon: float) -> str | None:
+    """Synchronous reverse geocode via Photon /reverse.
+    Called from worker threads (blocking HTTP inside a to_thread is fine).
+    Returns a place string like "Abuja, Nigeria" or None on any failure.
+    NEVER raises. Does NOT use the geocode_cache table (schema has no
+    display_name column). No rate limit — accepts that bursts may hit
+    Photon; caching is a future optimization.
+    """
+    if lat is None or lon is None:
+        return None
+    try:
+        with httpx.Client(timeout=REVERSE_TIMEOUT_SECONDS) as client:
+            resp = client.get(
+                PHOTON_REVERSE_URL,
+                params={"lat": lat, "lon": lon, "limit": 1},
+                headers={"User-Agent": USER_AGENT},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+    except Exception:
+        return None
+    features = data.get("features") or []
+    if not features:
+        return None
+    props = features[0].get("properties") or {}
+    parts = []
+    for key in ("name", "city", "state", "country"):
+        v = props.get(key)
+        if v and v not in parts:
+            parts.append(v)
+        if len(parts) >= 3:
+            break
+    if not parts:
+        return None
+    return ", ".join(parts)

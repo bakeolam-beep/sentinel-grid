@@ -140,3 +140,100 @@ def test_geocode_empty_features_returns_none(monkeypatch):
 )
 def test_geocode_precision_from_type(osm_type, expected):
     assert _precision_from_type(osm_type) == expected
+
+
+# --- Reverse geocode tests ---
+
+def test_reverse_geocode_returns_place(monkeypatch):
+    from ingest import geocoder
+    def fake_get(self, url, params=None, headers=None):
+        return FakeResp({
+            "features": [{
+                "properties": {
+                    "name": "Abuja",
+                    "city": "Abuja",
+                    "country": "Nigeria",
+                },
+            }],
+        })
+    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    conn = _conn()
+    try:
+        result = geocoder.reverse_geocode(conn, 9.05, 7.45)
+        assert result == "Abuja, Nigeria"
+    finally:
+        conn.close()
+
+
+def test_reverse_geocode_returns_none_for_none_coords():
+    from ingest import geocoder
+    conn = _conn()
+    try:
+        assert geocoder.reverse_geocode(conn, None, 7.45) is None
+        assert geocoder.reverse_geocode(conn, 9.05, None) is None
+    finally:
+        conn.close()
+
+
+def test_reverse_geocode_returns_none_on_http_error(monkeypatch):
+    from ingest import geocoder
+    def fake_get(self, url, params=None, headers=None):
+        resp = FakeResp(None)
+        def raise_status():
+            req = httpx.Request("GET", url)
+            raise httpx.HTTPStatusError("server error", request=req, response=resp)
+        resp.raise_for_status = raise_status
+        return resp
+    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    conn = _conn()
+    try:
+        assert geocoder.reverse_geocode(conn, 9.05, 7.45) is None
+    finally:
+        conn.close()
+
+
+def test_reverse_geocode_returns_none_on_network_error(monkeypatch):
+    from ingest import geocoder
+    def fake_get(self, url, params=None, headers=None):
+        req = httpx.Request("GET", "https://photon.komoot.io/reverse")
+        raise httpx.ConnectError("boom", request=req)
+    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    conn = _conn()
+    try:
+        assert geocoder.reverse_geocode(conn, 9.05, 7.45) is None
+    finally:
+        conn.close()
+
+
+def test_reverse_geocode_returns_none_for_empty_features(monkeypatch):
+    from ingest import geocoder
+    def fake_get(self, url, params=None, headers=None):
+        return FakeResp({"features": []})
+    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    conn = _conn()
+    try:
+        assert geocoder.reverse_geocode(conn, 9.05, 7.45) is None
+    finally:
+        conn.close()
+
+
+def test_reverse_geocode_deduplicates_name_and_city(monkeypatch):
+    from ingest import geocoder
+    def fake_get(self, url, params=None, headers=None):
+        return FakeResp({
+            "features": [{
+                "properties": {
+                    "name": "Abuja",
+                    "city": "Abuja",
+                    "state": "FCT",
+                    "country": "Nigeria",
+                },
+            }],
+        })
+    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    conn = _conn()
+    try:
+        result = geocoder.reverse_geocode(conn, 9.05, 7.45)
+        assert result == "Abuja, FCT, Nigeria"
+    finally:
+        conn.close()

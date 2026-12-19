@@ -370,3 +370,78 @@ def test_telegram_message_escapes_html(tmp_path, monkeypatch):
     text = outbox._format_telegram_message(event, zone, alert_row)
     assert "&lt;script&gt;" in text, f"expected escaped script in message, got: {text}"
     assert "<script>" not in text, f"unexpected unescaped script in message: {text}"
+
+# --- Telegram message place tests ---
+
+def _make_event_with_place(conn, *, brief_extra=None):
+    """Insert an event row with a brief (optionally with a place key)."""
+    import json as _json
+    from datetime import datetime, timezone
+    eid = "evt-place"
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    brief = {"headline": "fire on Main Street"}
+    if brief_extra:
+        brief.update(brief_extra)
+    conn.execute(
+        "INSERT INTO events (event_id, version, tenant_id, category, severity, "
+        "confidence, h3_r8, h3_r7, location_precision, brief, state, "
+        "first_seen_at, last_updated_at) VALUES (?, 1, 'local', 'fire', 'high', 0.8, "
+        "'r8x', 'r7x', 'exact', ?, 'active', ?, ?)",
+        (eid, _json.dumps(brief), now, now),
+    )
+    zid = "zone-place"
+    conn.execute(
+        "INSERT INTO watch_zones (zone_id, tenant_id, name, polygon_geojson, "
+        "categories, threshold, timezone, created_at) VALUES (?, 'local', 'Fresh Telegram Test', "
+        "?, 'fire', 0.5, 'UTC', ?)",
+        (zid, _json.dumps({"type": "Polygon", "coordinates": []}), now),
+    )
+    return eid, zid
+
+
+def test_telegram_message_includes_place(tmp_path):
+    from pipeline import outbox
+    conn = _fresh_conn(tmp_path)
+    try:
+        eid, zid = _make_event_with_place(conn, brief_extra={"place": "Abuja, Nigeria"})
+        event = conn.execute("SELECT * FROM events WHERE event_id=?", (eid,)).fetchone()
+        zone = conn.execute("SELECT * FROM watch_zones WHERE zone_id=?", (zid,)).fetchone()
+        alert = {"event_id": eid, "version": 1, "zone_id": zid}
+        text = outbox._format_telegram_message(event, zone, alert)
+        assert "📍 Abuja, Nigeria · Fresh Telegram Test" in text, f"expected place+zone in message, got: {text}"
+    finally:
+        conn.close()
+
+
+def test_telegram_message_place_absent_uses_zone_only(tmp_path):
+    from pipeline import outbox
+    conn = _fresh_conn(tmp_path)
+    try:
+        eid, zid = _make_event_with_place(conn, brief_extra=None)
+        event = conn.execute("SELECT * FROM events WHERE event_id=?", (eid,)).fetchone()
+        zone = conn.execute("SELECT * FROM watch_zones WHERE zone_id=?", (zid,)).fetchone()
+        alert = {"event_id": eid, "version": 1, "zone_id": zid}
+        text = outbox._format_telegram_message(event, zone, alert)
+        assert "📍 Fresh Telegram Test\n" in text, f"expected zone-only location line, got: {text}"
+        # No "·" separator after zone name when place absent
+        import re
+        m = re.search(r"📍 [^\n]*", text)
+        assert "·" not in m.group(0), f"no separator expected, got: {m.group(0)}"
+    finally:
+        conn.close()
+
+
+def test_telegram_message_place_escaped_for_html(tmp_path):
+    from pipeline import outbox
+    conn = _fresh_conn(tmp_path)
+    try:
+        eid, zid = _make_event_with_place(conn, brief_extra={"place": "<script>evil</script>"})
+        event = conn.execute("SELECT * FROM events WHERE event_id=?", (eid,)).fetchone()
+        zone = conn.execute("SELECT * FROM watch_zones WHERE zone_id=?", (zid,)).fetchone()
+        alert = {"event_id": eid, "version": 1, "zone_id": zid}
+        text = outbox._format_telegram_message(event, zone, alert)
+        assert "&lt;script&gt;evil&lt;/script&gt;" in text, f"expected escaped script in message, got: {text}"
+        assert "<script>" not in text, f"unexpected unescaped script in message: {text}"
+    finally:
+        conn.close()
+
