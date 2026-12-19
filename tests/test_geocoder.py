@@ -237,3 +237,74 @@ def test_reverse_geocode_deduplicates_name_and_city(monkeypatch):
         assert result == "Abuja, FCT, Nigeria"
     finally:
         conn.close()
+
+
+def test_reverse_geocode_retries_once_on_timeout(monkeypatch):
+    from ingest import geocoder
+
+    calls = []
+
+    def fake_get(self, url, params=None, headers=None):
+        calls.append(url)
+        if len(calls) == 1:
+            raise httpx.ReadTimeout("timeout")
+        return FakeResp({
+            "features": [{
+                "properties": {
+                    "name": "Lagos",
+                    "city": "Lagos",
+                    "country": "Nigeria",
+                },
+            }],
+        })
+
+    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    conn = _conn()
+    try:
+        result = geocoder.reverse_geocode(conn, 6.55, 3.35)
+        assert result == "Lagos, Nigeria"
+        assert len(calls) == 2
+    finally:
+        conn.close()
+
+
+def test_reverse_geocode_returns_none_after_two_timeouts(monkeypatch):
+    from ingest import geocoder
+
+    def fake_get(self, url, params=None, headers=None):
+        raise httpx.ReadTimeout("timeout")
+
+    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    conn = _conn()
+    try:
+        result = geocoder.reverse_geocode(conn, 6.55, 3.35)
+        assert result is None
+    finally:
+        conn.close()
+
+
+def test_reverse_geocode_extracts_district_and_street(monkeypatch):
+    from ingest import geocoder
+
+    def fake_get(self, url, params=None, headers=None):
+        return FakeResp({
+            "features": [{
+                "properties": {
+                    "name": "Federal Medical Centre",
+                    "street": "Agege Motor Road",
+                    "district": "Jibowu",
+                    "state": "Lagos",
+                    "country": "Nigeria",
+                },
+            }],
+        })
+
+    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    conn = _conn()
+    try:
+        result = geocoder.reverse_geocode(conn, 6.5, 3.4)
+        assert result == "Federal Medical Centre, Agege Motor Road, Jibowu"
+    finally:
+        conn.close()

@@ -11,7 +11,7 @@ MIN_INTERVAL_SECONDS = 1.0
 TIMEOUT_SECONDS = 5.0
 
 PHOTON_REVERSE_URL = "https://photon.komoot.io/reverse"
-REVERSE_TIMEOUT_SECONDS = 1.0
+REVERSE_TIMEOUT_SECONDS = 2.5
 
 _last_request_at: float = 0.0
 _lock = asyncio.Lock()
@@ -125,23 +125,31 @@ def reverse_geocode(conn: sqlite3.Connection, lat: float, lon: float) -> str | N
     """
     if lat is None or lon is None:
         return None
-    try:
-        with httpx.Client(timeout=REVERSE_TIMEOUT_SECONDS) as client:
-            resp = client.get(
-                PHOTON_REVERSE_URL,
-                params={"lat": lat, "lon": lon, "limit": 1},
-                headers={"User-Agent": USER_AGENT},
-            )
-            resp.raise_for_status()
-            data = resp.json()
-    except Exception:
-        return None
+    params = {"lat": lat, "lon": lon, "limit": 1}
+    headers = {"User-Agent": USER_AGENT}
+    for attempt in range(2):
+        try:
+            with httpx.Client(timeout=REVERSE_TIMEOUT_SECONDS) as client:
+                resp = client.get(
+                    PHOTON_REVERSE_URL,
+                    params=params,
+                    headers=headers,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+        except Exception:
+            if attempt == 0:
+                time.sleep(1.0)
+                continue
+            return None
+        break
+
     features = data.get("features") or []
     if not features:
         return None
     props = features[0].get("properties") or {}
     parts = []
-    for key in ("name", "city", "state", "country"):
+    for key in ("name", "street", "district", "city", "county", "state", "country"):
         v = props.get(key)
         if v and v not in parts:
             parts.append(v)
