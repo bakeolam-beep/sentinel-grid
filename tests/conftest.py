@@ -1,4 +1,5 @@
 import os
+import hashlib
 import pathlib
 import pytest
 
@@ -6,6 +7,13 @@ os.environ["SENTINEL_WORKER_ENABLED"] = "0"
 
 
 _REAL_DB = pathlib.Path(__file__).resolve().parent.parent / "data" / "sentinel.db"
+
+_TABLES = [
+    "users", "sessions", "signals", "events", "event_index",
+    "event_signals", "watch_zones", "zone_cells", "alerts",
+    "outbox", "audit_log", "geocode_cache", "worker_lock",
+    "schema_version",
+]
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -21,22 +29,42 @@ def _clear_telegram_env():
     os.environ.update(saved)
 
 
+def _real_db_table_hashes():
+    if not _REAL_DB.exists():
+        return None
+    import sqlite3
+    conn = sqlite3.connect(str(_REAL_DB))
+    hashes = {}
+    try:
+        for table in _TABLES:
+            try:
+                rows = conn.execute(
+                    f"SELECT * FROM {table} ORDER BY rowid"
+                ).fetchall()
+            except sqlite3.OperationalError:
+                # table doesn't exist; use a sentinel so missing tables are stable
+                hashes[table] = None
+                continue
+            hashes[table] = hashlib.sha256(
+                repr(rows).encode()).hexdigest()
+    finally:
+        conn.close()
+    return hashes
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _guard_real_db():
-    """Snapshot the real DB's user count at session start; assert
-    unchanged at session end. Catches any test that touches the real
-    DB by accident."""
-    if not _REAL_DB.exists():
-        yield
-        return
-    import sqlite3
-    before = sqlite3.connect(str(_REAL_DB)).execute(
-        "SELECT COUNT(*) FROM users").fetchone()[0]
+    """Hash every table of the real DB at session start; assert the
+    hashes are identical at session end. Catches any test that
+    touches data/sentinel.db by accident."""
+    before = _real_db_table_hashes()
     yield
-    after = sqlite3.connect(str(_REAL_DB)).execute(
-        "SELECT COUNT(*) FROM users").fetchone()[0]
-    if before != after:
+    after = _real_db_table_hashes()
+    if before is None or after is None:
+        return
+    changed = [t for t in _TABLES if before[t] != after[t]]
+    if changed:
         pytest.fail(
-            f"REAL DB users table changed during test session "
-            f"({before} -> {after}). A test is touching data/sentinel.db "
-            f"without setting SENTINEL_DB_PATH. Fix that test.")
+            f"REAL DB mutated during test session. Changed tables: "
+            f"{changed}. A test is touching data/sentinel.db without "
+            "setting SENTINEL_DB_PATH. Fix that test.")

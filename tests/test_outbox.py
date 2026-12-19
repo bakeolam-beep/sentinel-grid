@@ -84,7 +84,9 @@ def test_deliver_sse_publishes_and_marks_sent(tmp_path, monkeypatch):
     assert published[0]["event_id"] == "evt-1"
 
 
-def test_deliver_telegram_marks_failed_not_configured(tmp_path):
+def test_deliver_telegram_marks_failed_not_configured(tmp_path, monkeypatch):
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
     conn = _fresh_conn(tmp_path)
     _insert_event_and_zone(conn)
     _insert_alert(conn, channel="telegram")
@@ -97,7 +99,9 @@ def test_deliver_telegram_marks_failed_not_configured(tmp_path):
     assert outbox_row["next_attempt_at"] != outbox.NEVER_RETRY_ISO
 
 
-def test_deliver_max_attempts_sets_never_retry(tmp_path):
+def test_deliver_max_attempts_sets_never_retry(tmp_path, monkeypatch):
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
     conn = _fresh_conn(tmp_path)
     _insert_event_and_zone(conn)
     _insert_alert(conn, channel="telegram")

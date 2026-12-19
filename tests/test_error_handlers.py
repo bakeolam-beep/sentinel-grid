@@ -1,4 +1,25 @@
+import pytest
+import sqlite3
+from pathlib import Path
+
 from app.error_handlers import _sanitize_for_json
+
+SCHEMA_PATH = Path(__file__).resolve().parent.parent / "db" / "schema.sql"
+
+# Isolation fixture: every test in this file runs against a fresh temp DB
+# so none of them can touch data/sentinel.db.
+
+
+@pytest.fixture(autouse=True)
+def _isolate_db(tmp_path, monkeypatch):
+    db_file = tmp_path / "test.db"
+    conn = sqlite3.connect(str(db_file), isolation_level=None)
+    try:
+        conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+    finally:
+        conn.close()
+    monkeypatch.setenv("SENTINEL_DB_PATH", str(db_file))
+    monkeypatch.setenv("SENTINEL_WORKER_ENABLED", "0")
 
 
 def test_sanitize_passes_through_primitives():
