@@ -11,7 +11,7 @@ _REAL_DB = pathlib.Path(__file__).resolve().parent.parent / "data" / "sentinel.d
 _TABLES = [
     "users", "sessions", "signals", "events", "event_index",
     "event_signals", "watch_zones", "zone_cells", "alerts",
-    "outbox", "audit_log", "geocode_cache", "worker_lock",
+    "outbox", "audit_log", "geocode_cache",
     "schema_version",
 ]
 
@@ -38,17 +38,9 @@ def _real_db_table_hashes():
     try:
         for table in _TABLES:
             try:
-                if table == "worker_lock":
-                    # worker_lock heartbeat changes every ~60s while dev server
-                    # runs — that's benign. Only pid changes matter (a test
-                    # inserting its own row vs a live dev server).
-                    rows = conn.execute(
-                        "SELECT pid FROM worker_lock ORDER BY rowid"
-                    ).fetchall()
-                else:
-                    rows = conn.execute(
-                        f"SELECT * FROM {table} ORDER BY rowid"
-                    ).fetchall()
+                rows = conn.execute(
+                    f"SELECT * FROM {table} ORDER BY rowid"
+                ).fetchall()
             except sqlite3.OperationalError:
                 # table doesn't exist; use a sentinel so missing tables are stable
                 hashes[table] = None
@@ -64,7 +56,12 @@ def _real_db_table_hashes():
 def _guard_real_db():
     """Hash every table of the real DB at session start; assert the
     hashes are identical at session end. Catches any test that
-    touches data/sentinel.db by accident."""
+    touches data/sentinel.db by accident.
+    worker_lock is transient runtime state (holds a live dev server's
+    PID; changes when the server starts/stops/restarts). It is NOT
+    guarded — the dev server's presence would cause false failures.
+    Tests that could accidentally leak worker_lock rows are already
+    fixed to use temp DBs (see test_second_worker_refused)."""
     before = _real_db_table_hashes()
     yield
     after = _real_db_table_hashes()
