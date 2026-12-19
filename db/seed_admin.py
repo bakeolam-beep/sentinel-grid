@@ -9,7 +9,11 @@ from uuid import uuid4
 import argon2
 
 ROOT = Path(__file__).resolve().parent.parent
-DB_PATH = ROOT / "data" / "sentinel.db"
+
+# DB path resolution: 1) SENTINEL_DB_PATH env var (if set and non-empty),
+# 2) else default: <project>/data/sentinel.db
+DB_PATH = Path(os.environ.get("SENTINEL_DB_PATH",
+              str(ROOT / "data" / "sentinel.db")))
 
 HASHER = argon2.PasswordHasher()
 

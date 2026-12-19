@@ -80,6 +80,7 @@ def test_seed_admin_creates_user(tmp_path, monkeypatch):
     conn = sqlite3.connect(str(db_file))
     conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
     conn.close()
+    monkeypatch.setenv("SENTINEL_DB_PATH", str(db_file))
     monkeypatch.setattr(sys, 'argv', ['seed_admin.py', 'admin@test.local', 'secret'])
     seed_main()
 

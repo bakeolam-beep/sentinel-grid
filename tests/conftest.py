@@ -1,7 +1,11 @@
 import os
+import pathlib
 import pytest
 
 os.environ["SENTINEL_WORKER_ENABLED"] = "0"
+
+
+_REAL_DB = pathlib.Path(__file__).resolve().parent.parent / "data" / "sentinel.db"
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -17,33 +21,22 @@ def _clear_telegram_env():
     os.environ.update(saved)
 
 
-@pytest.fixture(autouse=True)
-def _clean_worker_lock():
-    """Clean stale worker lock before each test that uses the default DB."""
-    import sqlite3
-    from pathlib import Path
-    db_path = Path(__file__).resolve().parent.parent / "data" / "sentinel.db"
-    if db_path.exists():
-        conn = sqlite3.connect(str(db_path), isolation_level=None)
-        try:
-            conn.execute("DELETE FROM worker_lock WHERE id=1")
-        except sqlite3.OperationalError:
-            pass
-        finally:
-            conn.close()
-
-
 @pytest.fixture(autouse=True, scope="session")
-def _clean_default_db_users():
-    """Remove admin@test.local from default DB to prevent test_seed_admin_creates_user failure."""
+def _guard_real_db():
+    """Snapshot the real DB's user count at session start; assert
+    unchanged at session end. Catches any test that touches the real
+    DB by accident."""
+    if not _REAL_DB.exists():
+        yield
+        return
     import sqlite3
-    from pathlib import Path
-    db_path = Path(__file__).resolve().parent.parent / "data" / "sentinel.db"
-    if db_path.exists():
-        conn = sqlite3.connect(str(db_path), isolation_level=None)
-        try:
-            conn.execute("DELETE FROM users WHERE email = 'admin@test.local'")
-        except sqlite3.OperationalError:
-            pass
-        finally:
-            conn.close()
+    before = sqlite3.connect(str(_REAL_DB)).execute(
+        "SELECT COUNT(*) FROM users").fetchone()[0]
+    yield
+    after = sqlite3.connect(str(_REAL_DB)).execute(
+        "SELECT COUNT(*) FROM users").fetchone()[0]
+    if before != after:
+        pytest.fail(
+            f"REAL DB users table changed during test session "
+            f"({before} -> {after}). A test is touching data/sentinel.db "
+            f"without setting SENTINEL_DB_PATH. Fix that test.")
