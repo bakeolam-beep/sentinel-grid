@@ -1,4 +1,4 @@
-import asyncio
+﻿import asyncio
 import contextlib
 import os
 import sqlite3
@@ -512,3 +512,11 @@ async def stream_alerts(request: Request,
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+# Mount static web dashboard
+from fastapi.staticfiles import StaticFiles
+from pathlib import Path
+
+WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+if WEB_DIR.exists():
+    app.mount("/", StaticFiles(directory=str(WEB_DIR), html=True), name="web")

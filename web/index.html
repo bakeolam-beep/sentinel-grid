@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sentinel Grid</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%9B%B0%EF%B8%8F%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header id="topbar">
+    <div class="topbar-left">
+      <span class="brand-emoji">🛰️</span>
+      <span class="brand-wordmark">SENTINEL GRID</span>
+      <span class="brand-version">v0.1</span>
+    </div>
+    <div class="topbar-right">
+      <div id="topbar-user" class="topbar-user hidden">
+        <span id="role-badge" class="role-badge role-admin">ADMIN</span>
+        <span id="user-email" class="user-email"></span>
+        <button id="logout-btn" class="ghost-btn">Log out</button>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+    <section id="login-view" class="view hidden">
+      <div class="login-card">
+        <div class="login-emoji">🛰️</div>
+        <h1 class="login-title">Sentinel Grid</h1>
+        <p class="login-tagline">Real-time local intelligence</p>
+        <form id="login-form" novalidate>
+          <div class="form-field">
+            <label for="login-email">EMAIL</label>
+            <input type="email" id="login-email" name="email" autocomplete="username" required>
+          </div>
+          <div class="form-field">
+            <label for="login-password">PASSWORD</label>
+            <input type="password" id="login-password" name="password" autocomplete="current-password" required>
+          </div>
+          <div id="login-error" class="login-error" aria-live="polite"></div>
+          <button type="submit" id="login-submit" class="login-submit">Sign In</button>
+        </form>
+        <div class="login-footer">Sessions expire after 24 hours</div>
+      </div>
+    </section>
+    <section id="list-view" class="view hidden">
+      <div class="list-main">
+        <div class="list-header">
+          <h2 class="list-title">Active Events</h2>
+          <button id="refresh-btn" class="ghost-btn">⟳ Refresh</button>
+        </div>
+        <div id="stats-strip" class="stats-strip"></div>
+        <div class="search-row">
+          <input type="search" id="search-input" placeholder="Search events by place, headline...">
+        </div>
+        <div id="filter-pills" class="filter-pills"></div>
+        <div id="events-list" class="events-list"></div>
+      </div>
+    </section>
+    <section id="detail-view" class="view hidden">
+      <button id="back-btn" class="ghost-btn">← Back to events</button>
+      <div id="event-detail" class="event-detail"></div>
+    </section>
+  </main>
+  <div id="toast-root" class="toast-root"></div>
+  <noscript>Sentinel Grid requires JavaScript.</noscript>
+  <script src="/app.js"></script>
+</body>
+</html>
