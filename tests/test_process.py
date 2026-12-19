@@ -240,3 +240,32 @@ def test_process_signal_unlocated_no_event(tmp_path, monkeypatch):
         assert _count_events(conn) == 0
     finally:
         conn.close()
+
+
+def test_process_signal_recovers_from_partial_processing(tmp_path, monkeypatch):
+    db_file = tmp_path / "test.db"
+    _setup_db(db_file)
+    conn = connection.connect(str(db_file))
+    try:
+        sid = _enqueue(conn, "fire on Main Street", 6.5, 3.4)
+        row = conn.execute("SELECT * FROM signals WHERE signal_id=?", (sid,)).fetchone()
+        # Mark as partially processed: set processed_at but no event_signals row
+        from datetime import datetime, timezone
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        conn.execute(
+            "UPDATE signals SET processed_at=? WHERE signal_id=?",
+            (now_iso, sid),
+        )
+        conn.commit()
+
+        monkeypatch.setattr("pipeline.process.locate", _fake_locate_ok)
+        monkeypatch.setattr("pipeline.process.classify", lambda t, l="en": ("fire", 0.5, {"winner": "fire"}))
+        asyncio.run(process_signal(conn, row))
+
+        # Event creation should have completed despite prior processed_at
+        event_row = conn.execute("SELECT event_id FROM events ORDER BY event_id DESC LIMIT 1").fetchone()
+        assert event_row is not None
+        es_row = conn.execute("SELECT 1 FROM event_signals WHERE signal_id=?", (sid,)).fetchone()
+        assert es_row is not None
+    finally:
+        conn.close()

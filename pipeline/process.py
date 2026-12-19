@@ -11,6 +11,17 @@ from pipeline import events
 
 
 async def process_signal(conn: sqlite3.Connection, signal: sqlite3.Row) -> None:
+    sid = signal["signal_id"]
+    existing = conn.execute(
+        "SELECT processed_at FROM signals WHERE signal_id = ?", (sid,)
+    ).fetchone()
+    if existing is not None and existing["processed_at"]:
+        has_event = conn.execute(
+            "SELECT 1 FROM event_signals WHERE signal_id = ?", (sid,)
+        ).fetchone()
+        if has_event is not None:
+            return  # fully processed: no-op
+
     t0 = time.monotonic()
     location = await locate(conn, signal)
     t1 = time.monotonic()
@@ -27,13 +38,13 @@ async def process_signal(conn: sqlite3.Connection, signal: sqlite3.Row) -> None:
         "processor_version": "process-v1",
     }
     await asyncio.to_thread(
-        _write_back, conn, signal["signal_id"], location, category, confidence, extras
+        _write_back, conn, sid, location, category, confidence, extras
     )
     updated = conn.execute(
-        "SELECT * FROM signals WHERE signal_id=?", (signal["signal_id"],)
+        "SELECT * FROM signals WHERE signal_id=?", (sid,)
     ).fetchone()
     event_result = await asyncio.to_thread(events.assign_to_event, conn, updated)
-    await asyncio.to_thread(events.maybe_create_alerts, conn, signal["signal_id"], event_result)
+    await asyncio.to_thread(events.maybe_create_alerts, conn, sid, event_result)
 
 
 def _write_back(conn, signal_id, location, category, confidence, extras):
