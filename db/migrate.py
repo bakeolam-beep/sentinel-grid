@@ -23,6 +23,7 @@ EXPECTED_TABLES = [
     "sessions",
     "geocode_cache",
     "worker_lock",
+    "sources",
 ]
 
 
@@ -59,7 +60,7 @@ def main():
             ensure_column(conn, "signals", "classification_basis", "TEXT")
             ensure_column(conn, "signals", "processor_version", "TEXT")
             conn.execute(
-                "INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (4, ?)",
+                "INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (5, ?)",
                 (now_iso(),),
             )
             rows = conn.execute(
@@ -73,7 +74,7 @@ def main():
             row = conn.execute("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1").fetchone()
             version_num = row["version"] if row else None
             print(f"OK: {DB_PATH}")
-            print(f"TABLES: {len(EXPECTED_TABLES)} (14 expected)")
+            print(f"TABLES: {len(EXPECTED_TABLES)} (15 expected)")
             print(f"VERSION: {version_num}")
             return 0
         finally:

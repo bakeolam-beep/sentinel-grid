@@ -16,11 +16,13 @@ import psutil
 
 from db import connection
 from ingest import report as report_mod
+from ingest import rss
 from pipeline import auth
 from pipeline import zones
 from pipeline import sse_bus
 from pipeline import outbox
 from pipeline import events
+from pipeline import sources
 from pipeline.worker import loop, startup_recovery, acquire_worker_lock, release_worker_lock
 from pipeline.process import process_signal
 from app.error_handlers import request_validation_exception_handler, sentinel_http_exception_handler, SentinelHTTPException
@@ -124,6 +126,9 @@ async def lifespan(app: FastAPI):
         outbox_stop = asyncio.Event()
         outbox_conn = connection.connect(str(db_path()))
         outbox_task = asyncio.create_task(outbox.loop(outbox_conn, outbox_stop))
+        rss_stop = asyncio.Event()
+        rss_conn = connection.connect(str(db_path()))
+        rss_task = asyncio.create_task(rss.loop(rss_conn, rss_stop))
     else:
         worker_conn = None
         worker_task = None
@@ -131,7 +136,16 @@ async def lifespan(app: FastAPI):
         outbox_task = None
         stop = None
         outbox_stop = None
+        rss_conn = None
+        rss_task = None
     yield
+    if rss_task is not None:
+        rss_stop.set()
+        try:
+            await asyncio.wait_for(rss_task, timeout=5.0)
+        except asyncio.TimeoutError:
+            rss_task.cancel()
+        rss_conn.close()
     if outbox_task is not None:
         outbox_stop.set()
         try:
@@ -175,7 +189,20 @@ def health():
     conn = connection.connect(str(p))
     try:
         conn.execute("SELECT 1 FROM signals LIMIT 1")
-        return {"status": "ok", "db": str(p)}
+        rows = conn.execute(
+            "SELECT source_type, COUNT(*) AS cnt, "
+            "MAX(last_success_at) AS latest_success, "
+            "MAX(last_poll_at) AS latest_poll "
+            "FROM sources WHERE enabled=1 GROUP BY source_type"
+        ).fetchall()
+        sources_summary = {}
+        for r in rows:
+            sources_summary[r["source_type"]] = {
+                "enabled_count": r["cnt"],
+                "latest_success": r["latest_success"],
+                "latest_poll": r["latest_poll"],
+            }
+        return {"status": "ok", "db": str(p), "sources": sources_summary}
     except sqlite3.Error as exc:
         return JSONResponse(status_code=500, content={"status": "error", "detail": str(exc)})
     finally:
@@ -370,6 +397,81 @@ def get_event(event_id: str,
         return JSONResponse(status_code=404,
             content={"code": "event_not_found", "message": "event not found"})
     return JSONResponse(status_code=200, content=result)
+
+
+class CreateSourcePayload(BaseModel):
+    source_type: str
+    config: dict
+
+
+class PatchSourcePayload(BaseModel):
+    enabled: Optional[bool] = None
+
+
+@app.post("/v1/sources")
+def post_source(payload: CreateSourcePayload,
+                user=Depends(_require_role("admin")),
+                _csrf=Depends(_require_csrf)):
+    if payload.source_type not in ("rss", "weather"):
+        return JSONResponse(status_code=400,
+            content={"code": "invalid_source_type",
+                     "message": "source_type must be rss|weather"})
+    conn = connection.connect(str(db_path()))
+    try:
+        try:
+            result = sources.create_source(
+                conn, source_type=payload.source_type, config=payload.config)
+        except ValueError as e:
+            return JSONResponse(status_code=400,
+                content={"code": "invalid_config", "message": str(e)})
+    finally:
+        conn.close()
+    return JSONResponse(status_code=201, content=result)
+
+
+@app.get("/v1/sources")
+def get_sources(user=Depends(_require_role("viewer", "analyst", "admin"))):
+    conn = connection.connect(str(db_path()))
+    try:
+        result = sources.list_sources(conn)
+    finally:
+        conn.close()
+    return JSONResponse(status_code=200, content={"sources": result})
+
+
+@app.delete("/v1/sources/{source_id:path}")
+def delete_source_route(source_id: str,
+                        user=Depends(_require_role("admin")),
+                        _csrf=Depends(_require_csrf)):
+    conn = connection.connect(str(db_path()))
+    try:
+        deleted = sources.delete_source(conn, source_id)
+    finally:
+        conn.close()
+    if not deleted:
+        return JSONResponse(status_code=404,
+            content={"code": "source_not_found", "message": "source not found"})
+    return JSONResponse(status_code=200, content={"deleted": source_id})
+
+
+@app.patch("/v1/sources/{source_id:path}")
+def patch_source_route(source_id: str, payload: PatchSourcePayload,
+                       user=Depends(_require_role("admin")),
+                       _csrf=Depends(_require_csrf)):
+    if payload.enabled is None:
+        return JSONResponse(status_code=400,
+            content={"code": "invalid_patch",
+                     "message": "must provide enabled field"})
+    conn = connection.connect(str(db_path()))
+    try:
+        updated = sources.set_enabled(conn, source_id, payload.enabled)
+    finally:
+        conn.close()
+    if not updated:
+        return JSONResponse(status_code=404,
+            content={"code": "source_not_found", "message": "source not found"})
+    return JSONResponse(status_code=200, content={"source_id": source_id,
+                                                  "enabled": payload.enabled})
 
 
 @app.get("/v1/stream")

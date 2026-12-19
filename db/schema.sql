@@ -159,6 +159,21 @@ CREATE TABLE IF NOT EXISTS audit_log (
 
 CREATE INDEX IF NOT EXISTS idx_audit_target ON audit_log(target, at DESC);
 
+CREATE TABLE IF NOT EXISTS sources (
+  source_id       TEXT PRIMARY KEY,
+  source_type     TEXT NOT NULL CHECK (source_type IN ('rss','weather')),
+  config          TEXT NOT NULL,
+  enabled         INTEGER NOT NULL DEFAULT 1,
+  last_poll_at    TEXT,
+  last_success_at TEXT,
+  last_error      TEXT,
+  state           TEXT,
+  created_at      TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_sources_enabled
+  ON sources(source_type, enabled);
+
 CREATE TABLE IF NOT EXISTS sessions (
   session_id    TEXT PRIMARY KEY,
   user_id       TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,

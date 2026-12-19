@@ -82,6 +82,23 @@ def cmd_audit(args):
     finally:
         conn.close()
 
+
+def cmd_sources(args):
+    conn = connect()
+    try:
+        rows = conn.execute(
+            "SELECT source_id, source_type, enabled, last_poll_at, last_success_at, last_error "
+            "FROM sources ORDER BY source_type, source_id"
+        ).fetchall()
+        if not rows:
+            print("sources: 0 rows"); return
+        for r in rows:
+            last_error = r["last_error"] or "-"
+            print(f"{r['source_id'][:40]}  {r['source_type']}  {int(bool(r['enabled']))}  {r['last_poll_at'] or '-'}  {r['last_success_at'] or '-'}  {last_error}")
+    finally:
+        conn.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description="Inspect sentinel-grid database tables.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -98,6 +115,7 @@ def main():
         ("users", "Print user_id[:8], email, role, created_at."),
         ("sessions", "Print session_id[:12], user_id[:8], created_at, expires_at, last_seen_at."),
         ("audit", "Print last 30 audit_log rows ordered by id DESC."),
+        ("sources", "Print all sources: source_id[:40], source_type, enabled, last_poll_at, last_success_at, last_error."),
     ]:
         p = sub.add_parser(name, help=help_text)
         if name in ("event_versions", "signals_by_client", "event_by_signal"):
@@ -148,5 +166,7 @@ def main():
         cmd_sessions(args)
     elif cmd == "audit":
         cmd_audit(args)
+    elif cmd == "sources":
+        cmd_sources(args)
 if __name__ == "__main__":
     main()
