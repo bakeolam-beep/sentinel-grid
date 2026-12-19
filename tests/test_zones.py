@@ -168,3 +168,14 @@ def test_zones_containing_point_returns_empty_when_no_zones(tmp_path):
         assert zones.zones_containing_point(conn, 6.5, 3.4) == []
     finally:
         conn.close()
+
+
+def test_create_zone_default_threshold_is_0_65(tmp_path):
+    conn = _conn(tmp_path)
+    try:
+        result = zones.create_zone(conn, name="Default Threshold Zone", polygon=LAGOS_SQUARE)
+        assert result["threshold"] == 0.65
+        row = conn.execute("SELECT threshold FROM watch_zones WHERE zone_id=?", (result["zone_id"],)).fetchone()
+        assert row["threshold"] == 0.65
+    finally:
+        conn.close()

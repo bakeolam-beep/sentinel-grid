@@ -283,7 +283,7 @@ def post_zone(payload: ZonePayload, user=Depends(_require_role("admin")),
                 name=payload.name,
                 polygon=payload.polygon_geojson,
                 categories=payload.categories or [],
-                threshold=payload.threshold if payload.threshold is not None else 0.60,
+                threshold=payload.threshold if payload.threshold is not None else 0.65,
                 timezone=payload.timezone or "UTC",
             )
         except zones.ZoneTooLargeError as exc:

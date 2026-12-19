@@ -334,6 +334,8 @@ def maybe_create_alerts(conn, signal_id: str, event_result: dict) -> int:
             zone_categories = json.loads(zone_row["categories"] or "[]") if zone_row else []
             if zone_categories and event["category"] not in zone_categories:
                 continue
+            # Inclusive boundary: confidence >= threshold triggers alert.
+            # 0.60 < 0.65 (single RSS) → skip. 0.70 >= 0.65 (RSS+report) → alert.
             if event["confidence"] < zone["threshold"]:
                 continue
             for channel in ("sse", "telegram"):

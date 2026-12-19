@@ -71,9 +71,17 @@ def compute_cells(polygon):
     return sorted(list(cells))
 
 
-def create_zone(conn, *, name, polygon, categories=None, threshold=0.60, timezone="UTC"):
+def create_zone(conn, *, name, polygon, categories=None, threshold=0.65, timezone="UTC"):
     if not isinstance(name, str) or not name.strip(): raise ZoneInvalidError("name is required")
     validate_polygon(polygon)
+    # Default 0.65 policy: single RSS signal (0.60) is stored but
+    # does not push an alert. Corroboration crossing the threshold
+    # (RSS+report=0.70, +official=0.94) fires alerts.
+    # Inclusive boundary: confidence == threshold triggers alert
+    # (verified in events.maybe_create_alerts — the skip condition
+    # is `confidence < threshold`).
+    # Operators can pass threshold=0.60 at zone creation for fast
+    # alerting in high-urgency categories.
     try: threshold = float(threshold)
     except (TypeError, ValueError): raise ZoneInvalidError("threshold must be a number")
     if not (0.0 <= threshold <= 1.0): raise ZoneInvalidError("threshold must be between 0.0 and 1.0")

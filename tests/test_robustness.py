@@ -1,6 +1,7 @@
 """Robustness test suite for clustering and event system."""
 import asyncio
 import json
+import os
 import socket
 import sqlite3
 import subprocess
@@ -287,16 +288,28 @@ def _free_port():
 def test_second_worker_refused(tmp_path):
     """Start a server on one free port, then try a second on another
     free port; the second should fail because worker_lock is held by
-    the first."""
+    the first. Both subprocesses use an isolated temp DB so they do not
+    mutate data/sentinel.db."""
     port1 = _free_port()
     port2 = _free_port()
     p1 = None
     p2 = None
+    # Isolated temp DB: both subprocesses store their data here, not
+    # data/sentinel.db.
+    db_file = tmp_path / "worker_isolation_test.db"
+    setup_conn = sqlite3.connect(str(db_file))
+    setup_conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+    setup_conn.close()
     try:
         p1 = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", "app.main:app", "--port", str(port1)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             cwd=str(Path(__file__).resolve().parent.parent),
+            env={**os.environ,
+                "SENTINEL_DB_PATH": str(db_file),
+                "SENTINEL_WORKER_ENABLED": "1",
+                "TELEGRAM_BOT_TOKEN": "",
+                "TELEGRAM_CHAT_ID": ""},
         )
         healthy = False
         for _ in range(30):
@@ -314,6 +327,11 @@ def test_second_worker_refused(tmp_path):
             [sys.executable, "-m", "uvicorn", "app.main:app", "--port", str(port2)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             cwd=str(Path(__file__).resolve().parent.parent),
+            env={**os.environ,
+                "SENTINEL_DB_PATH": str(db_file),
+                "SENTINEL_WORKER_ENABLED": "1",
+                "TELEGRAM_BOT_TOKEN": "",
+                "TELEGRAM_CHAT_ID": ""},
         )
         try:
             p2.wait(timeout=30)

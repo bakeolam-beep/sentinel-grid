@@ -38,9 +38,17 @@ def _real_db_table_hashes():
     try:
         for table in _TABLES:
             try:
-                rows = conn.execute(
-                    f"SELECT * FROM {table} ORDER BY rowid"
-                ).fetchall()
+                if table == "worker_lock":
+                    # worker_lock heartbeat changes every ~60s while dev server
+                    # runs — that's benign. Only pid changes matter (a test
+                    # inserting its own row vs a live dev server).
+                    rows = conn.execute(
+                        "SELECT pid FROM worker_lock ORDER BY rowid"
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        f"SELECT * FROM {table} ORDER BY rowid"
+                    ).fetchall()
             except sqlite3.OperationalError:
                 # table doesn't exist; use a sentinel so missing tables are stable
                 hashes[table] = None

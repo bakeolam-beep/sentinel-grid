@@ -1,4 +1,6 @@
 import sqlite3
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -465,3 +467,78 @@ def test_rejected_event_excluded_from_merging(tmp_path, monkeypatch):
             "SELECT state FROM events WHERE event_id=?", (event_id,)).fetchone()["state"]
         assert first == "rejected"
         conn.close()
+
+
+def test_event_outside_all_zones_still_stored_and_listed(tmp_path, monkeypatch):
+    """Event outside any zone is still stored and listed; zone filter
+    excludes it; no alert fires (outbox empty)."""
+    db_file = tmp_path / "test.db"
+    with _admin_client(tmp_path, monkeypatch) as client:
+        conn = _connect(db_file)
+        try:
+            # Lagos zone covering lon 3.3-3.4, lat 6.5-6.6, threshold=0.65
+            lagos_zone_id = str(uuid.uuid4())
+            now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            conn.execute(
+                "INSERT INTO watch_zones (zone_id, tenant_id, name, polygon_geojson, "
+                "timezone, categories, threshold, created_at) VALUES (?, 'local', ?, ?, ?, ?, ?, ?)",
+                (lagos_zone_id, "Lagos Zone",
+                 '{"type":"Polygon","coordinates":[[[3.3,6.5],[3.4,6.5],[3.4,6.6],[3.3,6.6],[3.3,6.5]]]}',
+                 "UTC", '["fire"]', 0.65, now),
+            )
+            conn.execute(
+                "INSERT INTO zone_cells (zone_id, h3_r7) VALUES (?, ?)",
+                (lagos_zone_id, "87589c984ffffff"),
+            )
+            # Abuja event far from Lagos zone
+            abuja_event_id = str(uuid.uuid4())
+            conn.execute(
+                "INSERT INTO events (event_id, version, tenant_id, category, severity, "
+                "confidence, h3_r8, h3_r7, location_precision, brief, state, "
+                "first_seen_at, last_updated_at) VALUES (?, 1, 'local', 'fire', 'high', 0.70, ?, ?, 'exact', ?, 'active', ?, ?)",
+                (abuja_event_id, "8858aac6b7fffff", "8758aac6bffffff",
+                 '{"headline":"fire (conf 0.70)"}', now, now),
+            )
+            conn.execute(
+                "INSERT INTO event_index (event_id, current_version, tenant_id, category, "
+                "severity, confidence, h3_r7, state, first_seen_at, last_updated_at) "
+                "VALUES (?, 1, 'local', 'fire', 'high', 0.70, ?, 'active', ?, ?)",
+                (abuja_event_id, "8758aac6bffffff", now, now),
+            )
+            # Signal + event_signals for Abuja event
+            sig_id = str(uuid.uuid4())
+            conn.execute(
+                "INSERT INTO signals (signal_id, tenant_id, source_id, source_type, "
+                "external_id, text, language, lat, lon, geo_precision, published_at, "
+                "ingested_at, status, h3_r7, h3_r8, category, category_confidence) "
+                "VALUES (?, 'local', 't', 'report', ?, 'test fire', 'und', ?, ?, 'exact', ?, ?, 'done', ?, ?, 'fire', 0.5)",
+                (sig_id, sig_id, 9.06, 7.45, now, now, "8758aac6bffffff", "8858aac6b7fffff"),
+            )
+            conn.execute(
+                "INSERT INTO event_signals (signal_id, event_id, origin_group, added_at) "
+                "VALUES (?, ?, ?, ?)",
+                (sig_id, abuja_event_id, sig_id, now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        # Event IS present in active list (no zone filter)
+        resp = client.get("/v1/events?state=active")
+        assert resp.status_code == 200
+        event_ids = [e["event_id"] for e in resp.json()["events"]]
+        assert abuja_event_id in event_ids, f"Abuja event missing from active list: {event_ids}"
+
+        # Event NOT present when filtered by Lagos zone
+        resp = client.get(f"/v1/events?state=active&zone_id={lagos_zone_id}")
+        assert resp.status_code == 200
+        zone_event_ids = [e["event_id"] for e in resp.json()["events"]]
+        assert abuja_event_id not in zone_event_ids, f"Abuja event should be excluded by Lagos zone filter"
+
+        # No outbox rows (no alert fired - zone doesn't cover Abuja)
+        conn = _connect(db_file)
+        try:
+            outbox_count = conn.execute("SELECT COUNT(*) AS c FROM outbox").fetchone()["c"]
+            assert outbox_count == 0, f"expected 0 outbox rows, got {outbox_count}"
+        finally:
+            conn.close()

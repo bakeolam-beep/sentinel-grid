@@ -673,3 +673,64 @@ def test_brief_place_none_when_unlocated(tmp_path):
         assert _event_count(conn) == 0
     finally:
         conn.close()
+
+
+def _insert_alert_test_event(conn, *, signal_id, event_id, confidence):
+    """Insert a signal (at Lagos point) linked to an event with given
+    confidence. Returns nothing. Signal has lat/lon for zone lookup."""
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    h3_r8, h3_r7 = geo.snap_to_h3(6.5244, 3.3792)
+    conn.execute(
+        "INSERT INTO signals (signal_id, tenant_id, source_id, source_type, "
+        "external_id, text, language, lat, lon, geo_precision, published_at, "
+        "ingested_at, status, h3_r7, h3_r8, category, category_confidence) "
+        "VALUES (?, 'local', 't', 'report', ?, 'test fire', 'und', ?, ?, 'exact', ?, ?, 'done', ?, ?, 'fire', 0.5)",
+        (signal_id, signal_id, 6.5244, 3.3792, now, now, h3_r7, h3_r8),
+    )
+    conn.execute(
+        "INSERT INTO events (event_id, version, tenant_id, category, severity, "
+        "confidence, h3_r8, h3_r7, location_precision, brief, state, first_seen_at, last_updated_at) "
+        "VALUES (?, 1, 'local', 'fire', 'high', ?, ?, ?, 'exact', ?, 'active', ?, ?)",
+        (event_id, confidence, h3_r8, h3_r7, "{}", now, now),
+    )
+    conn.execute(
+        "INSERT INTO event_index (event_id, current_version, tenant_id, category, "
+        "severity, confidence, h3_r7, state, first_seen_at, last_updated_at) "
+        "VALUES (?, 1, 'local', 'fire', 'high', ?, ?, 'active', ?, ?)",
+        (event_id, confidence, h3_r7, now, now),
+    )
+    conn.execute(
+        "INSERT INTO event_signals (signal_id, event_id, origin_group, added_at) "
+        "VALUES (?, ?, ?, ?)",
+        (signal_id, event_id, signal_id, now),
+    )
+
+
+def test_alert_boundary_is_inclusive(tmp_path):
+    """confidence == threshold (0.65) fires alerts (inclusive boundary);
+    0.64 < 0.65 skips. Zone threshold=0.65, categories=['fire']."""
+    from pipeline.events import maybe_create_alerts
+    conn = _fresh_conn(tmp_path)
+    try:
+        # Zone at Lagos with threshold=0.65, categories=['fire']
+        _make_zone(conn, name="Lagos Zone", threshold=0.65)
+
+        # Event v1 with confidence exactly 0.65 (== threshold) -> 2 alerts
+        sig_v1 = str(uuid.uuid4())
+        ev_v1 = str(uuid.uuid4())
+        _insert_alert_test_event(conn, signal_id=sig_v1, event_id=ev_v1, confidence=0.65)
+        conn.commit()
+        result1 = {"event_id": ev_v1, "is_new": True, "material": True}
+        count1 = maybe_create_alerts(conn, sig_v1, result1)
+        assert count1 == 2, f"expected 2 alerts (0.65 == 0.65 inclusive), got {count1}"
+
+        # Event v2 with confidence 0.64 (just below threshold) -> 0 alerts
+        sig_v2 = str(uuid.uuid4())
+        ev_v2 = str(uuid.uuid4())
+        _insert_alert_test_event(conn, signal_id=sig_v2, event_id=ev_v2, confidence=0.64)
+        conn.commit()
+        result2 = {"event_id": ev_v2, "is_new": True, "material": True}
+        count2 = maybe_create_alerts(conn, sig_v2, result2)
+        assert count2 == 0, f"expected 0 alerts (0.64 < 0.65), got {count2}"
+    finally:
+        conn.close()

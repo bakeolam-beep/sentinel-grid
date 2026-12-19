@@ -112,7 +112,7 @@ CREATE TABLE IF NOT EXISTS watch_zones (
   polygon_geojson TEXT NOT NULL,
   timezone        TEXT NOT NULL DEFAULT 'UTC',
   categories      TEXT NOT NULL DEFAULT '[]',
-  threshold       REAL NOT NULL DEFAULT 0.60,
+  threshold       REAL NOT NULL DEFAULT 0.65,
   created_at      TEXT NOT NULL
 ) STRICT;
 
