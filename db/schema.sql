@@ -159,6 +159,17 @@ CREATE TABLE IF NOT EXISTS audit_log (
 
 CREATE INDEX IF NOT EXISTS idx_audit_target ON audit_log(target, at DESC);
 
+CREATE TABLE IF NOT EXISTS sessions (
+  session_id    TEXT PRIMARY KEY,
+  user_id       TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+  created_at    TEXT NOT NULL,
+  expires_at    TEXT NOT NULL,
+  last_seen_at  TEXT
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON sessions(expires_at);
+
 CREATE TABLE IF NOT EXISTS geocode_cache (
   query      TEXT PRIMARY KEY,
   lat        REAL NOT NULL,

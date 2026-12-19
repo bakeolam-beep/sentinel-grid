@@ -2,6 +2,13 @@ import math
 from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+
+class SentinelHTTPException(StarletteHTTPException):
+    def __init__(self, status_code: int, code: str, message: str):
+        super().__init__(status_code=status_code, detail=message)
+        self.code = code
 
 
 def _sanitize_for_json(value):
@@ -28,3 +35,9 @@ async def request_validation_exception_handler(
 ) -> JSONResponse:
     errors = _sanitize_for_json(exc.errors())
     return JSONResponse(status_code=422, content={"detail": errors})
+
+
+async def sentinel_http_exception_handler(
+    request: Request, exc: SentinelHTTPException
+) -> JSONResponse:
+    return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "message": exc.detail})

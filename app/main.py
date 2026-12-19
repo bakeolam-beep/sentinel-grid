@@ -8,7 +8,7 @@ from typing import Optional
 from dotenv import load_dotenv
 load_dotenv()
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -16,12 +16,13 @@ import psutil
 
 from db import connection
 from ingest import report as report_mod
+from pipeline import auth
 from pipeline import zones
 from pipeline import sse_bus
 from pipeline import outbox
 from pipeline.worker import loop, startup_recovery, acquire_worker_lock, release_worker_lock
 from pipeline.process import process_signal
-from app.error_handlers import request_validation_exception_handler
+from app.error_handlers import request_validation_exception_handler, sentinel_http_exception_handler, SentinelHTTPException
 
 
 def _clear_stale_worker_lock(conn) -> None:
@@ -38,6 +39,42 @@ DEFAULT_DB_PATH = ROOT / "data" / "sentinel.db"
 
 def db_path() -> Path:
     return Path(os.environ.get("SENTINEL_DB_PATH", str(DEFAULT_DB_PATH)))
+
+
+def _require_csrf(request: Request):
+    if request.headers.get("X-Requested-With") != "XMLHttpRequest":
+        raise SentinelHTTPException(status_code=403, code="csrf_missing",
+            message="X-Requested-With header required")
+
+
+def _get_current_user(request: Request) -> dict:
+    sid = request.cookies.get("session")
+    if not sid:
+        raise SentinelHTTPException(status_code=401, code="not_authenticated",
+            message="missing session cookie")
+    conn = connection.connect(str(db_path()))
+    try:
+        user = auth.get_user_from_session(conn, sid)
+    finally:
+        conn.close()
+    if user is None:
+        raise SentinelHTTPException(status_code=401, code="invalid_session",
+            message="session not found or expired")
+    return user
+
+
+def _require_role(*roles: str):
+    def dep(user: dict = Depends(_get_current_user)) -> dict:
+        if user["role"] not in roles:
+            raise SentinelHTTPException(status_code=403, code="forbidden",
+                message=f"requires role: {'|'.join(roles)}")
+        return user
+    return dep
+
+
+class LoginPayload(BaseModel):
+    email: str
+    password: str
 
 
 class ReportPayload(BaseModel):
@@ -125,6 +162,12 @@ app.add_exception_handler(
 )
 
 
+app.add_exception_handler(
+    SentinelHTTPException,
+    sentinel_http_exception_handler,
+)
+
+
 @app.get("/health")
 def health():
     p = db_path()
@@ -136,6 +179,49 @@ def health():
         return JSONResponse(status_code=500, content={"status": "error", "detail": str(exc)})
     finally:
         conn.close()
+
+
+@app.post("/v1/auth/login")
+def post_login(payload: LoginPayload, request: Request, _csrf=Depends(_require_csrf)):
+    email = payload.email.strip().lower()
+    conn = connection.connect(str(db_path()))
+    try:
+        user = conn.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+        ok = user is not None and auth.verify_password(payload.password, user["password_hash"])
+        if not ok:
+            auth.log_audit(conn, "anonymous", "auth.login_failed", email)
+            return JSONResponse(status_code=401,
+                content={"code": "invalid_credentials",
+                         "message": "invalid email or password"})
+        sid = auth.create_session(conn, user["user_id"])
+        auth.log_audit(conn, user["user_id"], "auth.login", user["user_id"])
+    finally:
+        conn.close()
+    resp = JSONResponse(status_code=200, content={
+        "user_id": user["user_id"], "email": user["email"], "role": user["role"]})
+    resp.set_cookie(key="session", value=sid, httponly=True, samesite="strict",
+                    max_age=auth.SESSION_TTL_HOURS * 3600, path="/")
+    return resp
+
+
+@app.post("/v1/auth/logout")
+def post_logout(request: Request, user=Depends(_get_current_user),
+                _csrf=Depends(_require_csrf)):
+    sid = request.cookies.get("session")
+    conn = connection.connect(str(db_path()))
+    try:
+        if sid: auth.delete_session(conn, sid)
+        auth.log_audit(conn, user["user_id"], "auth.logout", user["user_id"])
+    finally:
+        conn.close()
+    resp = JSONResponse(status_code=200, content={"status": "logged_out"})
+    resp.delete_cookie("session")
+    return resp
+
+
+@app.get("/v1/auth/me")
+def get_me(user=Depends(_get_current_user)):
+    return JSONResponse(status_code=200, content=user)
 
 
 @app.post("/v1/reports")
@@ -159,7 +245,8 @@ def post_report(payload: ReportPayload):
 
 
 @app.post("/v1/zones")
-def post_zone(payload: ZonePayload):
+def post_zone(payload: ZonePayload, user=Depends(_require_role("admin")),
+              _csrf=Depends(_require_csrf)):
     conn = connection.connect(str(db_path()))
     try:
         try:
@@ -177,13 +264,15 @@ def post_zone(payload: ZonePayload):
         except zones.ZoneInvalidError as exc:
             return JSONResponse(status_code=400,
                 content={"code": "zone_invalid", "message": str(exc)})
+        auth.log_audit(conn, user["user_id"], "zone.create", result["zone_id"])
     finally:
         conn.close()
     return JSONResponse(status_code=201, content=result)
 
 
 @app.get("/v1/zones")
-def get_zones(lat: Optional[float] = None, lon: Optional[float] = None):
+def get_zones(lat: Optional[float] = None, lon: Optional[float] = None,
+              user=Depends(_require_role("admin"))):
     if (lat is None) != (lon is None):
         return JSONResponse(status_code=400,
             content={"code": "invalid_query",
@@ -200,7 +289,7 @@ def get_zones(lat: Optional[float] = None, lon: Optional[float] = None):
 
 
 @app.get("/v1/zones/{zone_id}")
-def get_zone_detail(zone_id: str):
+def get_zone_detail(zone_id: str, user=Depends(_require_role("admin"))):
     conn = connection.connect(str(db_path()))
     try:
         result = zones.get_zone(conn, zone_id)
@@ -213,7 +302,8 @@ def get_zone_detail(zone_id: str):
 
 
 @app.get("/v1/stream")
-async def stream_alerts(request: Request):
+async def stream_alerts(request: Request,
+                       user=Depends(_require_role("viewer", "analyst", "admin"))):
     import json as _json
 
     async def event_generator():

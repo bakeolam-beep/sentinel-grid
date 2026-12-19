@@ -47,6 +47,41 @@ def cmd_reset(args):
         print("reset: " + ", ".join(f"{t}={c}" for t, c in zip(tables, counts)))
     finally:
         conn.close()
+
+def cmd_users(args):
+    conn = connect()
+    try:
+        rows = conn.execute("SELECT user_id, email, role, created_at FROM users ORDER BY created_at").fetchall()
+        if not rows:
+            print("users: 0 rows"); return
+        for r in rows:
+            print(f"{r['user_id'][:8]}  {r['email']}  {r['role']}  {r['created_at']}")
+    finally:
+        conn.close()
+
+def cmd_sessions(args):
+    conn = connect()
+    try:
+        rows = conn.execute("SELECT session_id, user_id, created_at, expires_at, last_seen_at FROM sessions ORDER BY created_at DESC").fetchall()
+        if not rows:
+            print("sessions: 0 rows"); return
+        for r in rows:
+            print(f"{r['session_id'][:12]}  {r['user_id'][:8]}  {r['created_at']}  {r['expires_at']}  {r['last_seen_at'] or '-'}")
+    finally:
+        conn.close()
+
+def cmd_audit(args):
+    conn = connect()
+    try:
+        rows = conn.execute("SELECT id, actor, action, target, at, detail FROM audit_log ORDER BY id DESC LIMIT 30").fetchall()
+        if not rows:
+            print("audit: 0 rows"); return
+        for r in rows:
+            detail = r["detail"] or "-"
+            print(f"{r['id']}  {r['actor'][:8]}  {r['action']}  {r['target'][:8]}  {r['at']}  {detail}")
+    finally:
+        conn.close()
+
 def main():
     parser = argparse.ArgumentParser(description="Inspect sentinel-grid database tables.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -60,6 +95,9 @@ def main():
         ("event_by_signal", "Print event info for signals matching a client id."),
         ("zones", "Print watch_zones rows."),
         ("reset_test_data", "Reset test data tables (confirm on stdin)."),
+        ("users", "Print user_id[:8], email, role, created_at."),
+        ("sessions", "Print session_id[:12], user_id[:8], created_at, expires_at, last_seen_at."),
+        ("audit", "Print last 30 audit_log rows ordered by id DESC."),
     ]:
         p = sub.add_parser(name, help=help_text)
         if name in ("event_versions", "signals_by_client", "event_by_signal"):
@@ -104,5 +142,11 @@ def main():
             conn.close()
     elif cmd == "reset_test_data":
         cmd_reset(args)
+    elif cmd == "users":
+        cmd_users(args)
+    elif cmd == "sessions":
+        cmd_sessions(args)
+    elif cmd == "audit":
+        cmd_audit(args)
 if __name__ == "__main__":
     main()
