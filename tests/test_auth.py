@@ -40,6 +40,19 @@ def _fresh_db(tmp_path):
     return db_file
 
 
+def _make_user(conn, email: str, password: str, role: str) -> str:
+    """Create a user with given role, return user_id."""
+    import uuid
+    from datetime import datetime, timezone
+    user_id = str(uuid.uuid4())
+    conn.execute(
+        "INSERT INTO users (user_id, email, password_hash, role, created_at) VALUES (?,?,?,?,?)",
+        (user_id, email, auth.hash_password(password), role,
+         datetime.now(timezone.utc).isoformat(timespec="seconds")))
+    conn.commit()
+    return user_id
+
+
 def _login(client, email, password):
     return client.post("/v1/auth/login",
                        json={"email": email, "password": password},

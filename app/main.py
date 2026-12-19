@@ -20,6 +20,7 @@ from pipeline import auth
 from pipeline import zones
 from pipeline import sse_bus
 from pipeline import outbox
+from pipeline import events
 from pipeline.worker import loop, startup_recovery, acquire_worker_lock, release_worker_lock
 from pipeline.process import process_signal
 from app.error_handlers import request_validation_exception_handler, sentinel_http_exception_handler, SentinelHTTPException
@@ -298,6 +299,76 @@ def get_zone_detail(zone_id: str, user=Depends(_require_role("admin"))):
     if result is None:
         return JSONResponse(status_code=404,
             content={"code": "zone_not_found", "message": "zone not found"})
+    return JSONResponse(status_code=200, content=result)
+
+
+class ReviewPayload(BaseModel):
+    action: str
+    note: Optional[str] = None
+
+
+@app.post("/v1/events/{event_id}/review")
+def post_event_review(event_id: str, payload: ReviewPayload,
+                      user=Depends(_require_role("analyst", "admin")),
+                      _csrf=Depends(_require_csrf)):
+    if payload.action not in ("confirm", "reject", "resolve"):
+        return JSONResponse(status_code=400,
+            content={"code": "invalid_action",
+                     "message": "action must be confirm, reject, or resolve"})
+    conn = connection.connect(str(db_path()))
+    try:
+        try:
+            result = events.review_event(conn, event_id, user["user_id"],
+                                          payload.action, payload.note)
+        except events.EventNotFoundError:
+            return JSONResponse(status_code=404,
+                content={"code": "event_not_found",
+                         "message": "event not found"})
+        except events.EventNotReviewableError as exc:
+            return JSONResponse(status_code=400,
+                content={"code": "event_not_reviewable", "message": str(exc)})
+    finally:
+        conn.close()
+    return JSONResponse(status_code=200, content=result)
+
+
+@app.get("/v1/events")
+def get_events(state: str = "active",
+               category: Optional[str] = None,
+               zone_id: Optional[str] = None,
+               limit: int = 50,
+               since: Optional[str] = None,
+               until: Optional[str] = None,
+               user=Depends(_require_role("viewer", "analyst", "admin"))):
+    if state not in ("active", "rejected", "resolved", "merged", "all"):
+        return JSONResponse(status_code=400,
+            content={"code": "invalid_state",
+                     "message": "state must be active|rejected|resolved|merged|all"})
+    if limit < 1 or limit > 200:
+        return JSONResponse(status_code=400,
+            content={"code": "invalid_limit",
+                     "message": "limit must be 1..200"})
+    conn = connection.connect(str(db_path()))
+    try:
+        result = events.list_events(conn, state=state, category=category,
+                                     zone_id=zone_id, limit=limit,
+                                     since=since, until=until)
+    finally:
+        conn.close()
+    return JSONResponse(status_code=200, content={"events": result})
+
+
+@app.get("/v1/events/{event_id}")
+def get_event(event_id: str,
+              user=Depends(_require_role("viewer", "analyst", "admin"))):
+    conn = connection.connect(str(db_path()))
+    try:
+        result = events.get_event_detail(conn, event_id)
+    finally:
+        conn.close()
+    if result is None:
+        return JSONResponse(status_code=404,
+            content={"code": "event_not_found", "message": "event not found"})
     return JSONResponse(status_code=200, content=result)
 
 

@@ -22,6 +22,15 @@ NEAR_DUPLICATE_THRESHOLD = 95
 ANONYMOUS_ORIGIN_CAP = 2
 CRITICAL_CONFIDENCE = 0.85
 
+
+class EventNotFoundError(Exception):
+    pass
+
+
+class EventNotReviewableError(Exception):
+    pass
+
+
 def _now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -351,3 +360,134 @@ def maybe_create_alerts(conn, signal_id: str, event_result: dict) -> int:
             pass
         return 0
     return count
+
+
+def review_event(conn, event_id: str, reviewer_id: str,
+                 action: str, note: str | None = None) -> dict:
+    """Apply a review action to the event's latest version.
+    action must be 'confirm' | 'reject' | 'resolve'.
+    Returns {"event_id", "version", "action", "state"}.
+    Raises EventNotFoundError if event doesn't exist.
+    Raises EventNotReviewableError if event.state == 'merged'.
+    Wrapped in BEGIN IMMEDIATE / COMMIT / ROLLBACK."""
+    if action not in ("confirm", "reject", "resolve"):
+        raise ValueError(f"invalid action: {action}")
+    latest = conn.execute(
+        "SELECT version, state FROM events WHERE event_id = ? "
+        "ORDER BY version DESC LIMIT 1", (event_id,)
+    ).fetchone()
+    if latest is None:
+        raise EventNotFoundError(f"event not found: {event_id}")
+    if latest["state"] == "merged":
+        raise EventNotReviewableError(
+            "cannot review a merged event")
+    new_state = {"confirm": "active",
+                 "reject": "rejected",
+                 "resolve": "resolved"}[action]
+    now = _now_iso()
+    detail_json = json.dumps({"version": latest["version"], "note": note or ""})
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute(
+            "UPDATE events SET state = ?, last_updated_at = ? "
+            "WHERE event_id = ? AND version = ?",
+            (new_state, now, event_id, latest["version"]),
+        )
+        conn.execute(
+            "UPDATE event_index SET state = ?, last_updated_at = ? "
+            "WHERE event_id = ?",
+            (new_state, now, event_id),
+        )
+        conn.execute(
+            "INSERT INTO audit_log (actor, action, target, at, detail) "
+            "VALUES (?,?,?,?,?)",
+            (reviewer_id, f"event.review.{action}", event_id, now, detail_json),
+        )
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return {"event_id": event_id, "version": latest["version"],
+            "action": action, "state": new_state}
+
+
+def list_events(conn, *, state: str = "active",
+                category: str | None = None,
+                zone_id: str | None = None,
+                limit: int = 50,
+                since: str | None = None,
+                until: str | None = None) -> list[dict]:
+    """List event_index rows with filters. Returns lightweight dicts.
+    state: 'active' | 'rejected' | 'resolved' | 'merged' | 'all'
+    If zone_id: filter to events whose h3_r7 is in zone_cells for that zone.
+    since/until: ISO timestamps compared against first_seen_at."""
+    query = (
+        "SELECT e.event_id, e.current_version, e.category, e.severity, "
+        "e.confidence, e.h3_r7, e.state, e.first_seen_at, e.last_updated_at "
+        "FROM event_index e"
+    )
+    params = []
+    where = []
+    if state != "all":
+        where.append("e.state = ?")
+        params.append(state)
+    if category:
+        where.append("e.category = ?")
+        params.append(category)
+    if zone_id:
+        where.append(
+            "e.h3_r7 IN (SELECT h3_r7 FROM zone_cells WHERE zone_id = ?)")
+        params.append(zone_id)
+    if since:
+        where.append("e.first_seen_at >= ?")
+        params.append(since)
+    if until:
+        where.append("e.first_seen_at <= ?")
+        params.append(until)
+    if where:
+        query += " WHERE " + " AND ".join(where)
+    query += " ORDER BY e.last_updated_at DESC LIMIT ?"
+    params.append(limit)
+    rows = conn.execute(query, params).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_event_detail(conn, event_id: str) -> dict | None:
+    """Return event detail: latest version, all versions, contributing
+    signals, review history. Returns None if event doesn't exist."""
+    latest = conn.execute(
+        "SELECT * FROM events WHERE event_id = ? "
+        "ORDER BY version DESC LIMIT 1", (event_id,)
+    ).fetchone()
+    if latest is None:
+        return None
+    versions = conn.execute(
+        "SELECT * FROM events WHERE event_id = ? "
+        "ORDER BY version DESC", (event_id,)
+    ).fetchall()
+    signals = conn.execute(
+        "SELECT s.signal_id, s.source_id, s.source_type, s.external_id, "
+        "s.text, s.language, s.lat, s.lon, s.geo_precision, s.h3_r7, "
+        "s.category, s.category_confidence, s.processed_at, "
+        "es.origin_group, es.added_at "
+        "FROM event_signals es JOIN signals s ON es.signal_id = s.signal_id "
+        "WHERE es.event_id = ? ORDER BY es.added_at", (event_id,)
+    ).fetchall()
+    reviews = conn.execute(
+        "SELECT id, actor, action, at, detail FROM audit_log "
+        "WHERE target = ? AND action LIKE 'event.review.%' "
+        "ORDER BY id DESC LIMIT 50", (event_id,)
+    ).fetchall()
+
+    def _parse_event(row):
+        d = dict(row)
+        try: d["brief"] = json.loads(d["brief"])
+        except Exception: pass
+        return d
+
+    return {
+        "event": _parse_event(latest),
+        "versions": [_parse_event(r) for r in versions],
+        "signals": [dict(r) for r in signals],
+        "reviews": [dict(r) for r in reviews],
+    }
