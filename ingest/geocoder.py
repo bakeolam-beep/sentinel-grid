@@ -125,7 +125,10 @@ def reverse_geocode(conn: sqlite3.Connection, lat: float, lon: float) -> str | N
     """
     if lat is None or lon is None:
         return None
-    params = {"lat": lat, "lon": lon, "limit": 1}
+    # radius=20 km: widen from Photon default (~0.5 km) so rural areas
+    # with no nearby POI can fall back to admin-level place names
+    # (e.g. "Ogun, Nigeria") instead of raw coordinates.
+    params = {"lat": lat, "lon": lon, "limit": 1, "radius": 20}
     headers = {"User-Agent": USER_AGENT}
     for attempt in range(2):
         try:

@@ -308,3 +308,29 @@ def test_reverse_geocode_extracts_district_and_street(monkeypatch):
         assert result == "Federal Medical Centre, Agege Motor Road, Jibowu"
     finally:
         conn.close()
+
+
+def test_reverse_geocode_uses_radius_20(monkeypatch):
+    from ingest import geocoder
+
+    captured = {}
+
+    def fake_get(self, url, params=None, headers=None):
+        captured["params"] = params
+        return FakeResp({
+            "features": [{
+                "properties": {
+                    "state": "Ogun",
+                    "country": "Nigeria",
+                },
+            }],
+        })
+
+    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    conn = _conn()
+    try:
+        result = geocoder.reverse_geocode(conn, 6.7438, 3.3647)
+        assert captured["params"].get("radius") == 20
+        assert result == "Ogun, Nigeria"
+    finally:
+        conn.close()
