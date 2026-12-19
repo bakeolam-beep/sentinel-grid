@@ -334,3 +334,69 @@ def test_reverse_geocode_uses_radius_20(monkeypatch):
         assert result == "Ogun, Nigeria"
     finally:
         conn.close()
+
+
+def test_reverse_geocode_abuja_poi_structure(monkeypatch):
+    """Regression: mirror the exact response structure Photon returns for
+    (9.06, 7.44) — the live call that intermittently surfaced None via
+    httpx.ReadError (WinError 10054). Extraction must succeed."""
+    from ingest import geocoder
+
+    def fake_get(self, url, params=None, headers=None):
+        return FakeResp({
+            "features": [{
+                "geometry": {"coordinates": [7.44, 9.06]},
+                "properties": {
+                    "osm_id": 2593029140,
+                    "osm_type": "N",
+                    "name": "G.Obreiel Apartments",
+                    "street": "Reuben Okoya Crescent",
+                    "district": "Wuye District",
+                    "city": "Abuja",
+                    "state": "FCT",
+                    "country": "Nigeria",
+                    "postcode": "",
+                },
+            }],
+        })
+
+    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    conn = _conn()
+    try:
+        result = geocoder.reverse_geocode(conn, 9.06, 7.44)
+        assert result == "G.Obreiel Apartments, Reuben Okoya Crescent, Wuye District"
+    finally:
+        conn.close()
+
+
+def test_reverse_geocode_succeeds_after_two_read_errors(monkeypatch):
+    """Regression for the diagnosed bug: intermittent httpx.ReadError
+    (connection forcibly closed by remote host). With retry count 3 the
+    third attempt must still succeed instead of returning None."""
+    from ingest import geocoder
+
+    calls = {"n": 0}
+
+    def fake_get(self, url, params=None, headers=None):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise httpx.ReadError("[WinError 10054] connection forcibly closed")
+        return FakeResp({
+            "features": [{
+                "properties": {
+                    "name": "G.Obreiel Apartments",
+                    "city": "Abuja",
+                    "country": "Nigeria",
+                },
+            }],
+        })
+
+    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    conn = _conn()
+    try:
+        result = geocoder.reverse_geocode(conn, 9.06, 7.44)
+        assert result == "G.Obreiel Apartments, Abuja, Nigeria"
+        assert calls["n"] == 3
+    finally:
+        conn.close()

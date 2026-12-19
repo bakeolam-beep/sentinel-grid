@@ -11,7 +11,7 @@ MIN_INTERVAL_SECONDS = 1.0
 TIMEOUT_SECONDS = 5.0
 
 PHOTON_REVERSE_URL = "https://photon.komoot.io/reverse"
-REVERSE_TIMEOUT_SECONDS = 2.5
+REVERSE_TIMEOUT_SECONDS = 5.0
 
 _last_request_at: float = 0.0
 _lock = asyncio.Lock()
@@ -130,7 +130,7 @@ def reverse_geocode(conn: sqlite3.Connection, lat: float, lon: float) -> str | N
     # (e.g. "Ogun, Nigeria") instead of raw coordinates.
     params = {"lat": lat, "lon": lon, "limit": 1, "radius": 20}
     headers = {"User-Agent": USER_AGENT}
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             with httpx.Client(timeout=REVERSE_TIMEOUT_SECONDS) as client:
                 resp = client.get(
@@ -141,7 +141,7 @@ def reverse_geocode(conn: sqlite3.Connection, lat: float, lon: float) -> str | N
                 resp.raise_for_status()
                 data = resp.json()
         except Exception:
-            if attempt == 0:
+            if attempt < 2:
                 time.sleep(1.0)
                 continue
             return None
