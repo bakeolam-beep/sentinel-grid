@@ -102,7 +102,10 @@ def compute_severity(category, confidence):
         return "critical"
     return base
 
-def _material_check(old_severity, old_precision, old_category, new_severity, new_precision, new_category):
+def _material_check(old_severity, old_precision, old_category,
+                    old_confidence,
+                    new_severity, new_precision, new_category,
+                    new_confidence) -> tuple[bool, str]:
     reasons = []
     if new_severity != old_severity:
         reasons.append(f"severity: {old_severity} -> {new_severity}")
@@ -110,6 +113,9 @@ def _material_check(old_severity, old_precision, old_category, new_severity, new
         reasons.append(f"precision: {old_precision} -> {new_precision}")
     if new_category != old_category:
         reasons.append(f"category: {old_category} -> {new_category}")
+    if round(abs(new_confidence - old_confidence), 4) >= 0.10:
+        reasons.append(
+            f"confidence: {old_confidence:.2f} -> {new_confidence:.2f}")
     return (bool(reasons), "; ".join(reasons) if reasons else "none")
 
 def _build_brief(conn, event_id, category, confidence,
@@ -241,7 +247,7 @@ def create_event(conn, signal) -> dict:
 
 def add_signal_to_event(conn, event_id: str, signal) -> dict:
     prev = conn.execute(
-        "SELECT version, severity, location_precision, category "
+        "SELECT version, severity, location_precision, category, confidence "
         "FROM events WHERE event_id=? ORDER BY version DESC LIMIT 1",
         (event_id,),
     ).fetchone()
@@ -259,7 +265,9 @@ def add_signal_to_event(conn, event_id: str, signal) -> dict:
         precision_to_store = new_precision if PRECISION_ORDER.get(new_precision, 0) > PRECISION_ORDER.get(old_precision, 0) else old_precision
         material, reason = _material_check(
             prev["severity"], prev["location_precision"], prev["category"],
+            prev["confidence"],
             new_severity, precision_to_store, signal["category"],
+            new_confidence,
         )
         new_version = prev_version + 1
         brief = _build_brief(conn, event_id, signal["category"], new_confidence, material, reason)

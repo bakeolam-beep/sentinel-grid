@@ -305,6 +305,53 @@ def test_no_material_change_no_severity_change(tmp_path):
     finally:
         conn.close()
 
+
+def test_material_check_confidence_delta_fires(tmp_path):
+    """Confidence upgrade 0.60 → 0.70 triggers material=True
+    (round(0.70-0.60,4)=0.10 >= 0.10)."""
+    from pipeline.events import _material_check
+    conn = _fresh_conn(tmp_path)
+    try:
+        ok, reason = _material_check(
+            "high", "exact", "fire", 0.60,
+            "high", "exact", "fire", 0.70,
+        )
+        assert ok is True
+        assert reason == "confidence: 0.60 -> 0.70"
+    finally:
+        conn.close()
+
+
+def test_material_check_confidence_delta_below_threshold_not_fires(tmp_path):
+    """Delta 0.075 < 0.10 → material=False."""
+    from pipeline.events import _material_check
+    conn = _fresh_conn(tmp_path)
+    try:
+        ok, reason = _material_check(
+            "high", "exact", "fire", 0.70,
+            "high", "exact", "fire", 0.775,
+        )
+        assert ok is False
+        assert reason == "none"
+    finally:
+        conn.close()
+
+
+def test_material_check_confidence_delta_exact_threshold_fires(tmp_path):
+    """Delta exactly 0.10 → material=True."""
+    from pipeline.events import _material_check
+    conn = _fresh_conn(tmp_path)
+    try:
+        ok, reason = _material_check(
+            "high", "exact", "fire", 0.70,
+            "high", "exact", "fire", 0.80,
+        )
+        assert ok is True
+        assert reason == "confidence: 0.70 -> 0.80"
+    finally:
+        conn.close()
+
+
 def test_idempotent_same_signal_twice(tmp_path):
     conn = _fresh_conn(tmp_path)
     try:

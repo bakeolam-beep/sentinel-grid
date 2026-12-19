@@ -17,6 +17,7 @@ import psutil
 from db import connection
 from ingest import report as report_mod
 from ingest import rss
+from ingest import weather as weather_mod
 from pipeline import auth
 from pipeline import zones
 from pipeline import sse_bus
@@ -129,6 +130,9 @@ async def lifespan(app: FastAPI):
         rss_stop = asyncio.Event()
         rss_conn = connection.connect(str(db_path()))
         rss_task = asyncio.create_task(rss.loop(rss_conn, rss_stop))
+        weather_stop = asyncio.Event()
+        weather_conn = connection.connect(str(db_path()))
+        weather_task = asyncio.create_task(weather_mod.loop(weather_conn, weather_stop))
     else:
         worker_conn = None
         worker_task = None
@@ -138,6 +142,9 @@ async def lifespan(app: FastAPI):
         outbox_stop = None
         rss_conn = None
         rss_task = None
+        weather_conn = None
+        weather_task = None
+        weather_stop = None
     yield
     if rss_task is not None:
         rss_stop.set()
@@ -159,6 +166,13 @@ async def lifespan(app: FastAPI):
             await asyncio.wait_for(worker_task, timeout=5.0)
         except asyncio.TimeoutError:
             worker_task.cancel()
+    if weather_task is not None:
+        weather_stop.set()
+        try:
+            await asyncio.wait_for(weather_task, timeout=5.0)
+        except asyncio.TimeoutError:
+            weather_task.cancel()
+        weather_conn.close()
     if worker_conn is not None:
         try:
             release_worker_lock(worker_conn)
