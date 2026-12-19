@@ -74,7 +74,7 @@ def test_hash_and_verify_password():
 
 def test_seed_admin_creates_user(tmp_path, monkeypatch):
     import sys
-    from db.seed_admin import main as seed_main
+    import os
     db_file = tmp_path / "seed.db"
     import sqlite3
     conn = sqlite3.connect(str(db_file))
@@ -82,6 +82,7 @@ def test_seed_admin_creates_user(tmp_path, monkeypatch):
     conn.close()
     monkeypatch.setenv("SENTINEL_DB_PATH", str(db_file))
     monkeypatch.setattr(sys, 'argv', ['seed_admin.py', 'admin@test.local', 'secret'])
+    from db.seed_admin import main as seed_main  # import after setting env so DB_PATH uses temp DB
     seed_main()
 
 
