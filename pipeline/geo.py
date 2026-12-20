@@ -70,10 +70,29 @@ _PLACE_STOPWORDS = frozenset({
     "USA", "UK", "PM", "AM", "CEO", "CFO", "CTO", "ATM", "GPS", "LIVE",
     "BREAKING", "URGENT", "WARNING", "ALERT", "NOW", "UPDATE", "NEWS", "REPORT",
     "Please", "Breaking", "UPDATE",
+    "Many", "Several", "Multiple", "Two", "Three", "Four", "Five", "Six", "Ten",
+    "Scores", "Dozens", "Hundreds", "Thousands",
+    "Police", "Firefighters", "Officials", "Residents", "Emergency",
+    "Witnesses", "Sources", "Reports", "Authorities",
+    "Gunmen", "Suspected", "Armed",
+    "LASTMA", "FRSC", "NPF", "NEMA", "NCDC", "EFCC", "NSCCD",
+    "Exclusive", "Video", "Photo", "Photos", "Watch", "Read",
+    "Also", "However", "Meanwhile", "According", "Following", "After", "Before",
+    "During", "Since", "Despite", "Tragic", "Tragedy",
+    "Tanker", "Bus", "Truck", "Car", "Vehicle", "Driver", "Passengers",
 })
 
+_PLACE_STOPWORDS_LOWER = frozenset(w.lower() for w in _PLACE_STOPWORDS)
 
-def extract_place_candidates(text: str, max_candidates: int = 3) -> list[str]:
+
+def extract_place_candidates(text: str, max_candidates: int = 4) -> list[str]:
+    """Extract capitalized place-name candidates from text.
+
+    Phrases of consecutive capitalized words are grouped. A leading stopword
+    (e.g. 'The' in 'The Guardian') is dropped; phrases starting with a
+    stopword after that drop are skipped entirely. Stopword matching is
+    case-insensitive on the first word.
+    """
     if not text:
         return []
     matches = list(_CAP_WORD.finditer(text))
@@ -88,7 +107,7 @@ def extract_place_candidates(text: str, max_candidates: int = 3) -> list[str]:
             end = matches[j].end()
             j += 1
         subwords = phrase.split()
-        if subwords and subwords[0] in _PLACE_STOPWORDS:
+        if subwords and subwords[0].lower() in _PLACE_STOPWORDS_LOWER:
             if len(subwords) > 1:
                 phrases.append(" ".join(subwords[1:]))
         else:
@@ -98,7 +117,7 @@ def extract_place_candidates(text: str, max_candidates: int = 3) -> list[str]:
     result = []
     for phrase in phrases:
         first_word = phrase.split()[0]
-        if first_word in _PLACE_STOPWORDS:
+        if first_word.lower() in _PLACE_STOPWORDS_LOWER:
             continue
         if phrase not in seen:
             seen.add(phrase)

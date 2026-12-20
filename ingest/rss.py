@@ -4,7 +4,9 @@ Uses feedparser and httpx. All functions are pure/side-effect free where
 possible; async parts use httpx.AsyncClient and sqlite3 Connection.
 """
 import asyncio
+import html
 import json
+import re
 import sqlite3
 import time
 from datetime import datetime, timezone
@@ -43,6 +45,17 @@ def _normalize_published(entry) -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _strip_html(s: str) -> str:
+    """Strip HTML tags from s, unescape entities, collapse whitespace."""
+    try:
+        s = html.unescape(s)
+        s = re.sub(r"<[^>]+>", " ", s)
+        s = re.sub(r"\s+", " ", s)
+        return s.strip()
+    except Exception:
+        return s
+
+
 def parse_feed(content_bytes: bytes, *, feed_url: str) -> list[dict]:
     """Parse RSS/Atom content, return list of normalized-signal dicts.
 
@@ -61,8 +74,8 @@ def parse_feed(content_bytes: bytes, *, feed_url: str) -> list[dict]:
             eid = entry.get("id") or entry.get("link")
             if not eid:
                 continue
-            title = entry.get("title", "")
-            summary = entry.get("summary") or entry.get("description") or ""
+            title = _strip_html(entry.get("title", "") or "")
+            summary = _strip_html(entry.get("summary") or entry.get("description") or "")
             text = f"{title}. {summary}"
             if len(text) > 2000:
                 text = text[:2000]

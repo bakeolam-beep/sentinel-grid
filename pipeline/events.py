@@ -37,6 +37,28 @@ def _now_iso():
 def _signal_h3_ring(h3_r7, k=2):
     return set(h3.grid_disk(h3_r7, k))
 
+def _h3_geojson(h3_r7) -> dict | None:
+    """Build GeoJSON Polygon from an h3 r7 cell boundary."""
+    if not h3_r7:
+        return None
+    try:
+        boundary = h3.cell_to_boundary(h3_r7)
+        ring = [[lon, lat] for (lat, lon) in boundary]
+        ring.append(ring[0])
+        return {"type": "Polygon", "coordinates": [ring]}
+    except Exception:
+        return None
+
+def _h3_center(h3_r7) -> tuple | None:
+    """Return (lat, lon) center of an h3 r7 cell, or None."""
+    if not h3_r7:
+        return None
+    try:
+        lat, lon = h3.cell_to_latlng(h3_r7)
+        return (lat, lon)
+    except Exception:
+        return None
+
 def find_candidate_events(conn, signal):
     cutoff = (datetime.now(timezone.utc) - timedelta(minutes=TIME_WINDOW_MINUTES)).isoformat(timespec="seconds")
     rows = conn.execute("SELECT * FROM event_index WHERE state='active' AND category=? AND last_updated_at >= ?", (signal["category"], cutoff)).fetchall()
@@ -433,8 +455,10 @@ def list_events(conn, *, state: str = "active",
     since/until: ISO timestamps compared against first_seen_at."""
     query = (
         "SELECT e.event_id, e.current_version, e.category, e.severity, "
-        "e.confidence, e.h3_r7, e.state, e.first_seen_at, e.last_updated_at "
-        "FROM event_index e"
+        "e.confidence, e.h3_r7, e.state, e.first_seen_at, e.last_updated_at, "
+        "ev.brief, ev.location_precision, ev.h3_r8, ev.first_seen_at AS ev_first_seen "
+        "FROM event_index e "
+        "LEFT JOIN events ev ON ev.event_id = e.event_id AND ev.version = e.current_version"
     )
     params = []
     where = []
@@ -459,7 +483,22 @@ def list_events(conn, *, state: str = "active",
     query += " ORDER BY e.last_updated_at DESC LIMIT ?"
     params.append(limit)
     rows = conn.execute(query, params).fetchall()
-    return [dict(r) for r in rows]
+    result = []
+    for r in rows:
+        d = dict(r)
+        try:
+            brief = json.loads(d.get("brief") or "{}")
+        except Exception:
+            brief = {}
+        if not isinstance(brief, dict):
+            brief = {}
+        d["place"] = brief.get("place")
+        d["signal_count"] = brief.get("signal_count", 0)
+        d["origin_count"] = brief.get("origin_count", 0)
+        d["h3_center"] = _h3_center(d.get("h3_r7"))
+        d["h3_polygon"] = _h3_geojson(d.get("h3_r7"))
+        result.append(d)
+    return result
 
 
 def get_event_detail(conn, event_id: str) -> dict | None:
@@ -493,6 +532,8 @@ def get_event_detail(conn, event_id: str) -> dict | None:
         d = dict(row)
         try: d["brief"] = json.loads(d["brief"])
         except Exception: pass
+        d["h3_center"] = _h3_center(d.get("h3_r7"))
+        d["h3_polygon"] = _h3_geojson(d.get("h3_r7"))
         return d
 
     return {
