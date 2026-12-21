@@ -98,8 +98,9 @@ function showView(which) {
     stopLoginCanvas();
     const cv = $('bg-canvas');
     if (cv) { const ctx = cv.getContext('2d'); if (ctx) ctx.clearRect(0,0,cv.width,cv.height); }
-    if (map) setTimeout(() => map.resize(), 50);
+    if (S.map) setTimeout(() => S.map.resize(), 50);
     if (!mapInitialized) { initMap(); mapInitialized = true; }
+    updateTopbarUser();
     startSse();
     loadAll();
   }
@@ -163,11 +164,23 @@ function resetState() {
   S.events = [];
   S.overview = {};
   if (S.sse) { S.sse.close(); S.sse = null; }
-  setSsePill(false);
+  setLiveStatus(false);
   setTimeout(() => {
     const emailInput = document.getElementById('login-email');
     if (emailInput) emailInput.focus();
-  }, 50);
+    }, 50);
+}
+
+function updateTopbarUser() {
+  const me = S.me || {};
+  const emailEl = $('user-email');
+  const roleEl = $('role-badge');
+  if (emailEl) emailEl.textContent = me.email || '\u2014';
+  if (roleEl) {
+    const r = String(me.role || 'viewer');
+    roleEl.setAttribute('data-role', r);
+    roleEl.textContent = r.toUpperCase();
+  }
 }
 
 /* ---------- radar canvas (login background) ---------- */
@@ -687,14 +700,20 @@ function loadAll() {
     S.alerts = results[0].alerts || [];
     S.overview = results[1] || {};
     S.events = (results[2].events || []).filter((e) => e.state === 'active');
-    renderKPI();
-    if (S.tab === 'alerts') renderAlertsTab();
-    else if (S.tab === 'review') renderReviewTab();
-    else if (S.tab === 'background') renderBackgroundTab();
-    updateMapData();
+    renderAll();
   }).catch((err) => {
     console.error('loadAll failed', err.message);
   });
+}
+
+function renderAll() {
+  try { renderKPI(); } catch (e) { console.error('renderKPI failed', e.message); }
+  try {
+    if (S.tab === 'alerts') renderAlertsTab();
+    else if (S.tab === 'review') renderReviewTab();
+    else if (S.tab === 'background') renderBackgroundTab();
+  } catch (e) { console.error('tab render failed', e.message); }
+  try { updateMapData(); } catch (e) { console.error('updateMapData failed', e.message); }
 }
 
 function submitReview(eventId, action) {
@@ -732,4 +751,54 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
   checkAuth();
+  setInterval(tickClock, 1000);
+  tickClock();
 });
+
+/* ---------- SSE live status & connection ---------- */
+function setLiveStatus(on) {
+  const pill = $('sse-status');
+  if (!pill) return;
+  const label = pill.querySelector('.live-label');
+  pill.classList.toggle('live', !!on);
+  pill.classList.toggle('offline', !on);
+  if (label) label.textContent = on ? 'SSE LIVE' : 'SSE OFFLINE';
+}
+
+function startSse() { connectSSE(); }
+
+function connectSSE() {
+  if (S.sse) { try { S.sse.close(); } catch (e) {} S.sse = null; }
+  const es = new EventSource('/v1/stream');
+  S.sse = es;
+  es.onopen = () => { setLiveStatus(true); };
+  es.onerror = () => {
+    setLiveStatus(false);
+    if (S.sse === es) { S.sse = null; }
+    es.close();
+    setTimeout(connectSSE, 3000);
+  };
+  es.onmessage = (ev) => {
+    try {
+      const m = JSON.parse(ev.data);
+      if (m && m.event_id) {
+        const idx = S.events.findIndex((e) => e.event_id === m.event_id);
+        if (idx >= 0) S.events[idx] = m; else S.events.unshift(m);
+        renderKPI();
+        if (S.tab === 'alerts') renderAlertsTab();
+        else if (S.tab === 'review') renderReviewTab();
+        else if (S.tab === 'background') renderBackgroundTab();
+        updateMapData();
+      }
+    } catch (e) { /* ignore malformed stream payloads */ }
+  };
+}
+
+function tickClock() {
+  const el = $('utc-clock');
+  if (!el) return;
+  const d = new Date();
+  const p = (n) => (n < 10 ? '0' + n : String(n));
+  el.textContent = p(d.getUTCHours()) + ':' + p(d.getUTCMinutes()) + ':' + p(d.getUTCSeconds()) + 'Z';
+}
+

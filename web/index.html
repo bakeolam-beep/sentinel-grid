@@ -39,7 +39,10 @@
   </div>
 
   <div id="feed-view" hidden>
-    <div id="map"></div>
+    <div id="map-container">
+      <div id="map"></div>
+      <button id="fit-btn" title="Fit to data">FIT</button>
+    </div>
     <div class="hud-overlay"></div>
 
     <!-- top HUD bar -->
@@ -105,15 +108,6 @@
         <span>SYS: <b>NOMINAL</b></span>
         <span>EVENTS: <b id="node-count">0</b></span>
       </div>
-    </div>
-
-    <button id="fit-btn" title="Fit to data">FIT</button>
-    <div id="target-lock" class="hidden">
-      <svg viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="1.5">
-        <circle cx="50" cy="50" r="30"/>
-        <path d="M50 5 L50 25 M50 75 L50 95 M5 50 L25 50 M75 50 L95 50"/>
-        <circle cx="50" cy="50" r="4" fill="currentColor"/>
-      </svg>
     </div>
   </div>
 
