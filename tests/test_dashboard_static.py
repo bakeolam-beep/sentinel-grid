@@ -67,7 +67,7 @@ def test_style_css_served(tmp_path, monkeypatch):
     assert resp.headers["content-type"].startswith("text/css")
     body = resp.text
     assert ":root" in body
-    assert "--bg-base" in body
+    assert "--bg-void" in body
 
 
 def test_api_routes_still_work_after_static_mount(tmp_path, monkeypatch):

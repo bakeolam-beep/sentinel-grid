@@ -1,906 +1,763 @@
-﻿// Sentinel Grid dashboard â€” app.js
-// Auth, three-tab feed, detail, MapLibre GL map, SSE. Vanilla JS, no build step.
-// All untrusted content passes through escapeHtml() before DOM insertion.
+﻿/* Sentinel Grid — tactical C2 HUD application */
+"use strict";
 
-let currentUser = null;
-let currentEventId = null;
-let allEvents = [];
-let alerts = [];
-let reviewQueue = [];
-let backgroundSignals = [];
-let overview = {};
-let activeTab = "alerts";
-let sse = null;
-let map = null;
-let mapReady = false;
-let detailMap = null;
-let bgCanvasAnim = null;
-let bgCanvasPaused = true;
-let bgCanvasWidth = 0;
-let bgCanvasHeight = 0;
+/* ---------- constants ---------- */
+const MAP_CENTER = [3.3792, 6.5244];
+const MAP_ZOOM = 9.5;
+const MAP_PITCH = 45;
+const MAP_BEARING = -15;
+const MAP_STYLE = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
+const CATEGORY_COLORS = {
+  fire: '#ff3d58', security: '#ffd166', accident: '#fca311', flood: '#06b6d4',
+  weather: '#94a3b8', protest: '#fb923c', utility: '#818cf8', health: '#22c55e', other: '#64748b',
+};
+const BLAST_RADII = {
+  fire: [300, 800], security: [500, 1500], accident: [200, 500], flood: [1000, 3000],
+  weather: [5000, 15000], protest: [400, 1000], utility: [800, 2000], health: [400, 1000], other: [300, 800],
+};
 
-// Escape HTML to prevent injection
-function escapeHtml(s) {
-  if (s === null || s === undefined) return "";
-  return String(s)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+/* ---------- state ---------- */
+const S = {
+  me: null,
+  map: null,
+  mapReady: false,
+  alerts: [],
+  events: [],
+  zones: [],
+  overview: {},
+  selectedId: null,
+  selectedDetail: null,
+  tab: 'alerts',
+  sse: null,
+  radarCtx: null,
+  radarW: 0,
+  radarH: 0,
+  radarFrame: null,
+  radarRunning: false,
+  radarT: 0,
+};
+
+/* ---------- elements ---------- */
+const $ = (id) => document.getElementById(id);
+
+/* ---------- utils ---------- */
+function escapeHtml(v) {
+  return String(v == null ? '' : v)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
-// Format ISO timestamp to HH:MM (or date part)
-function formatTime(iso) {
-  if (!iso) return "";
-  return iso.slice(0, 16).replace("T", " ");
+function fmtTime(iso) {
+  if (!iso) return '';
+  const d = new Date(iso.replace('Z', '+00:00'));
+  return isNaN(d) ? '' : d.toLocaleTimeString(undefined, { hour12: false });
 }
 
-// MapLibre GL init & layers
+function icon(sym) {
+  return '<svg class="icon" width="10" height="10"><use href="#icon-' + escapeHtml(sym) + '"/></svg>';
+}
 
-async function initMap() {
-  if (typeof maplibregl === "undefined") {
-    document.getElementById("map-container").classList.add("no-map");
-    return;
+function api(path, opts = {}) {
+  const headers = Object.assign({ 'X-Requested-With': 'XMLHttpRequest' }, (opts && opts.headers) || {});
+  return fetch(path, Object.assign({}, opts, { headers })).then(async (resp) => {
+    if (resp.status === 401 && path !== '/v1/auth/me') { showView('login'); throw new Error('unauthorized'); }
+    if (!resp.ok) {
+      let detail = '';
+      try { detail = (await resp.json()).message || ''; } catch (e) {}
+      throw new Error(detail || 'HTTP ' + resp.status);
+    }
+    return resp.json();
+  }).catch((err) => {
+    console.error('API error', path, err.message);
+    throw err;
+  });
+}
+
+/* ---------- radar canvas (login background) ---------- */
+function initRadar() {
+  const canvas = $('bg-canvas');
+  if (!canvas || S.radarCtx) return;
+  S.radarCtx = canvas.getContext('2d');
+  resizeRadar();
+  window.addEventListener('resize', resizeRadar);
+  startRadar();
+}
+
+function resizeRadar() {
+  const canvas = $('bg-canvas');
+  if (!canvas || !S.radarCtx) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.offsetWidth || window.innerWidth;
+  const h = canvas.offsetHeight || window.innerHeight;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  canvas.style.width = w + 'px';
+  canvas.style.height = h + 'px';
+  S.radarW = w;
+  S.radarH = h;
+  S.radarCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function startRadar() {
+  if (!S.radarCtx || S.radarRunning) return;
+  S.radarRunning = true;
+  S.radarT = 0;
+  let last = 0;
+  const loop = (ts) => {
+    if (!S.radarRunning) return;
+    if (ts - last >= 33) {
+      last = ts;
+      drawRadarFrame();
+    }
+    S.radarFrame = requestAnimationFrame(loop);
+  };
+  S.radarFrame = requestAnimationFrame(loop);
+}
+
+function stopRadar() {
+  S.radarRunning = false;
+  if (S.radarFrame) { cancelAnimationFrame(S.radarFrame); S.radarFrame = null; }
+}
+
+function clearRadarCanvas() {
+  const ctx = S.radarCtx;
+  if (ctx) ctx.clearRect(0, 0, S.radarW || 0, S.radarH || 0);
+}
+
+function drawRadarFrame() {
+  const ctx = S.radarCtx;
+  const w = S.radarW;
+  const h = S.radarH;
+  if (!ctx || !w || !h) return;
+  ctx.clearRect(0, 0, w, h);
+  S.radarT += 0.015;
+  const cx = w / 2;
+  const cy = h / 2;
+  const t = S.radarT;
+
+  // subtle hex grid (~60 cells)
+  ctx.strokeStyle = 'rgba(0, 240, 255, 0.07)';
+  ctx.lineWidth = 1;
+  const cols = 12;
+  const rows = 7;
+  const cellW = w / cols;
+  const cellH = h / rows;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const x = c * cellW + cellW / 2;
+      const y = r * cellH + cellH / 2;
+      const r2 = (Math.sin(c * 1.3 + r * 0.9 + t * 0.5) * 0.5 + 0.5) * 14 + 12;
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        ctx.lineTo(x + Math.cos(a) * r2, y + Math.sin(a) * r2);
+      }
+      ctx.closePath();
+      ctx.stroke();
+    }
   }
-  const container = document.getElementById("map-el");
-  if (map) { map.resize(); return; }
-  map = new maplibregl.Map({
-    container,
-    style: "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
-    center: [3.3792, 6.5244],
-    zoom: 9,
+
+  // rotating sweep wedge
+  const ang = (t * 0.75) % (Math.PI * 2);
+  const radius = Math.max(w, h) * 1.25;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(ang);
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(radius, -22);
+  ctx.arc(0, 0, radius, -Math.PI / 30, Math.PI / 30);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(0, 240, 255, 0.05)';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(radius, -2);
+  ctx.lineTo(radius, 2);
+  ctx.strokeStyle = 'rgba(0, 240, 255, 0.85)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
+}
+
+/* ---------- views ---------- */
+function showView(name) {
+  const login = $('login-view');
+  const feed = $('feed-view');
+  if (name === 'login') {
+    login.classList.remove('hidden');
+    feed.classList.add('hidden');
+    stopRadar();
+    if (S.sse) { S.sse.close(); S.sse = null; }
+    setSsePill(false);
+  } else {
+    login.classList.add('hidden');
+    feed.classList.remove('hidden');
+    stopRadar();
+    clearRadarCanvas();
+    if (!S.map) initMap();
+    startSse();
+    loadAll();
+  }
+}
+
+function checkAuth() {
+  api('/v1/auth/me').then((me) => { S.me = me; enterFeed(); }).catch(() => showView('login'));
+}
+
+function enterFeed() {
+  updateTopbarUser();
+  showView('feed');
+}
+
+function updateTopbarUser() {
+  const me = S.me;
+  if (!me) return;
+  const email = $('user-email');
+  const role = $('role-badge');
+  if (email) email.textContent = escapeHtml(me.email || '\u2014');
+  if (role) {
+    role.textContent = escapeHtml((me.role || '\u2014').toUpperCase());
+    role.setAttribute('data-role', me.role || '');
+  }
+}
+
+function onLogin(e) {
+  e.preventDefault();
+  const email = $('login-email').value;
+  const password = $('login-password').value;
+  const err = $('login-error');
+  err.textContent = '';
+  api('/v1/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ email, password }),
+    headers: { 'Content-Type': 'application/json' },
+  }).then((me) => {
+    S.me = me;
+    err.textContent = '';
+    enterFeed();
+  }).catch((er) => {
+    err.textContent = er.message || 'Authentication failed';
+  });
+}
+
+function onLogout() {
+  api('/v1/auth/logout', { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+    .then(() => { S.me = null; S.selectedId = null; S.selectedDetail = null; showView('login'); })
+    .catch(() => showView('login'));
+}
+
+/* ---------- SSE ---------- */
+function startSse() {
+  if (S.sse) return;
+  try {
+    S.sse = new EventSource('/v1/stream');
+    S.sse.onopen = () => setSsePill(true);
+    S.sse.onerror = () => { setSsePill(false); };
+    S.sse.onmessage = (evt) => {
+      try {
+        const msg = JSON.parse(evt.data);
+        handleSse(msg);
+      } catch (ex) { /* ignore malformed SSE frames */ }
+    };
+  } catch (e) {
+    setSsePill(false);
+  }
+}
+
+function setSsePill(live) {
+  const pill = $('sse-status');
+  if (!pill) return;
+  const dot = pill.querySelector('.live-dot');
+  const label = pill.querySelector('.live-label');
+  if (live) {
+    pill.classList.remove('offline');
+    pill.classList.add('live');
+    if (label) label.textContent = 'SSE LIVE';
+  } else {
+    pill.classList.remove('live');
+    pill.classList.add('offline');
+    if (label) label.textContent = 'SSE OFFLINE';
+  }
+}
+
+function handleSse(msg) {
+  loadAll();
+  if (msg.event_id && msg.event_id === S.selectedId) {
+    api('/v1/events/' + encodeURIComponent(msg.event_id)).then((detail) => {
+      S.selectedDetail = detail;
+      renderDossier(detail);
+    }).catch(() => {});
+  }
+  const cat = escapeHtml((msg.category || msg.category_name || ''));
+  const place = escapeHtml(msg.place || '');
+  showToast('NEW ALERT', cat ? cat + ' \u00b7 ' + place : place);
+}
+
+function showToast(label, sub) {
+  const root = $('toast-root');
+  if (!root) return;
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = label + (sub ? ' \u00b7 ' + sub : '');
+  root.appendChild(el);
+  setTimeout(() => el.remove(), 5000);
+}
+
+/* ---------- clock ---------- */
+function updateClock() {
+  const now = new Date();
+  const el = $('utc-clock');
+  if (el) el.textContent = now.toISOString().substr(11, 8) + 'Z';
+}
+setInterval(updateClock, 1000);
+updateClock();
+
+/* ---------- map ---------- */
+function initMap() {
+  if (S.map || typeof maplibregl === 'undefined') return;
+  S.map = new maplibregl.Map({
+    container: 'map',
+    style: MAP_STYLE,
+    center: MAP_CENTER,
+    zoom: MAP_ZOOM,
+    pitch: MAP_PITCH,
+    bearing: MAP_BEARING,
     attributionControl: false,
   });
-  map.on("load", () => {
-    mapReady = true;
-    // Add zone source+layer
-    map.addSource("zones", {
-      type: "geojson",
-      data: { type: "FeatureCollection", features: [] },
-    });
-    map.addLayer({
-      id: "zones-fill",
-      type: "fill",
-      source: "zones",
-      paint: {
-        "fill-color": "rgba(56,189,248,0.05)",
-        "fill-outline-color": "rgba(56,189,248,0.35)",
-      },
-    });
-    map.addLayer({
-      id: "zones-line",
-      type: "line",
-      source: "zones",
-      paint: {
-        "line-color": "rgba(56,189,248,0.5)",
-        "line-width": 1.5,
-        "line-dasharray": [4, 3],
-      },
-    });
-    // Add event hex+polygon source+layer
-    map.addSource("event-hex", {
-      type: "geojson",
-      data: { type: "FeatureCollection", features: [] },
-    });
-    map.addLayer({
-      id: "event-hex-fill",
-      type: "fill",
-      source: "event-hex",
-      paint: { "fill-color": ["get", "color"], "fill-opacity": 0.28 },
-    });
-    map.addLayer({
-      id: "event-hex-line",
-      type: "line",
-      source: "event-hex",
-      paint: { "line-color": ["get", "color"], "line-width": 1.2 },
-    });
-    // Add event point source+layer
-    map.addSource("event-points", {
-      type: "geojson",
-      data: { type: "FeatureCollection", features: [] },
-    });
-    map.addLayer({
-      id: "event-points",
-      type: "circle",
-      source: "event-points",
-      paint: {
-        "circle-radius": 5,
-        "circle-color": ["get", "color"],
-        "circle-stroke-width": 1.5,
-        "circle-stroke-color": "#04060A",
-      },
-    });
-    // Click to load detail
-    map.on("click", "event-points", (e) => {
-      const f = e.features[0];
-      if (f?.properties?.event_id) loadDetail(f.properties.event_id);
-    });
-    map.on("click", "event-hex-fill", (e) => {
-      const f = e.features[0];
-      if (f?.properties?.event_id) loadDetail(f.properties.event_id);
-    });
-    // Cursor on hover
-    map.on("mouseenter", "event-points", () => map.getCanvas().style.cursor = "pointer");
-    map.on("mouseleave", "event-points", () => {
-      map.getCanvas().style.cursor = "";
-    });
-    // Resize after layout settle
-    setTimeout(() => map.resize(), 100);
+  S.map.on('load', () => {
+    S.mapReady = true;
+    addZonesLayer();
+    addEventLayers();
+    addBlastLayers();
+    updateMapData();
+    loadZones();
+    S.map.addControl(new maplibregl.NavigationControl(), 'top-right');
   });
-}
-
-// Update all map sources from current state
-function updateMapLayers() {
-  if (!mapReady) return;
-  const hexFeatures = [];
-  const ptFeatures = [];
-  const alertIds = new Set(alerts.map((a) => a.event_id));
-  for (const ev of allEvents) {
-    if (!ev.h3_polygon) continue;
-    const isAlert = alertIds.has(ev.event_id);
-    // Color based on severity, brighter for alerts
-    let color;
-    if (isAlert) {
-      if (ev.severity === "critical") color = "#F43F5E";
-      else if (ev.severity === "high") color = "#F59E0B";
-      else color = "#38BDF8";
+  S.map.on('click', (e) => {
+    const feats = S.map.queryRenderedFeatures(e.point, { layers: ['event-hex-fill', 'event-points'] });
+    if (feats.length) {
+      selectEvent(feats[0].properties.event_id);
     } else {
-      color = "#475569";
+      deselectEvent();
     }
-    hexFeatures.push({
-      type: "Feature",
-      geometry: ev.h3_polygon,
-      properties: { event_id: ev.event_id, color },
+  });
+}
+
+function loadZones() {
+  api('/v1/zones').then((data) => {
+    S.zones = data.zones || [];
+    const feats = S.zones.map((z) => {
+      const poly = typeof z.polygon_geojson === 'string' ? JSON.parse(z.polygon_geojson) : z.polygon_geojson;
+      return { type: 'Feature', geometry: poly, properties: { zone_id: z.zone_id, name: z.name } };
     });
+    if (S.mapReady && S.map.getSource('zones')) {
+      S.map.getSource('zones').setData({ type: 'FeatureCollection', features: feats });
+    }
+  }).catch(() => { /* zones route requires admin; skip layer for non-admin */ });
+}
+
+function addZonesLayer() {
+  S.map.addSource('zones', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  S.map.addLayer({
+    id: 'zones-fill', type: 'fill', source: 'zones',
+    paint: { 'fill-color': 'rgba(0,240,255,0.04)', 'fill-opacity': 0.04 },
+  });
+  S.map.addLayer({
+    id: 'zones-line', type: 'line', source: 'zones',
+    paint: { 'line-color': 'rgba(0,240,255,0.45)', 'line-width': 1, 'line-dasharray': [4, 3] },
+  });
+}
+
+function addEventLayers() {
+  S.map.addSource('event-hex', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  S.map.addLayer({
+    id: 'event-hex-fill', type: 'fill', source: 'event-hex',
+    paint: {
+      'fill-color': [
+        'match', ['get', 'category'], 'fire', '#ff3d58', 'security', '#ffd166', 'accident', '#fca311',
+        'flood', '#06b6d4', 'weather', '#94a3b8', 'protest', '#fb923c', 'utility', '#818cf8', 'health', '#22c55e', '#64748b',
+      ],
+      'fill-opacity': ['interpolate', ['linear'], ['zoom'], 0, 0.08, 14, 0.25],
+    },
+  });
+  S.map.addLayer({
+    id: 'event-points', type: 'circle', source: 'event-points',
+    paint: {
+      'circle-radius': ['case', ['==', ['get', 'active'], true], 7, 5],
+      'circle-color': ['match', ['get', 'severity'], 'critical', '#ff2a55', 'high', '#ffaa00', '#64748b'],
+      'circle-opacity': 0.9,
+      'circle-stroke-width': 1,
+      'circle-stroke-color': '#020408',
+    },
+  });
+}
+
+function updateMapData() {
+  if (!S.mapReady) return;
+  const active = (S.events || []).filter((ev) => ev.state === 'active');
+  const hexFeats = [];
+  const pointFeats = [];
+  active.forEach((ev) => {
+    if (ev.h3_polygon) {
+      hexFeats.push({ type: 'Feature', geometry: ev.h3_polygon, properties: { event_id: ev.event_id, category: ev.category, confidence: ev.confidence || 0 } });
+    }
     if (ev.h3_center) {
-      ptFeatures.push({
-        type: "Feature",
-        geometry: {
-          type: "Point",
-          coordinates: [ev.h3_center.lon, ev.h3_center.lat],
-        },
-        properties: { event_id: ev.event_id, color },
-      });
+      pointFeats.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [ev.h3_center[1], ev.h3_center[0]] }, properties: { event_id: ev.event_id, category: ev.category, severity: ev.severity, confidence: ev.confidence || 0, active: ev.state === 'active' } });
     }
-  }
-  map.getSource("event-hex")?.setData({
-    type: "FeatureCollection",
-    features: hexFeatures,
   });
-  map.getSource("event-points")?.setData({
-    type: "FeatureCollection",
-    features: ptFeatures,
+  if (S.map.getSource('event-hex')) S.map.getSource('event-hex').setData({ type: 'FeatureCollection', features: hexFeats });
+  if (S.map.getSource('event-points')) S.map.getSource('event-points').setData({ type: 'FeatureCollection', features: pointFeats });
+}
+
+function circleGeojson(lat, lng, radiusMeters, steps = 64) {
+  const coords = [];
+  const R = 6371000;
+  const latRad = lat * Math.PI / 180;
+  for (let i = 0; i <= steps; i++) {
+    const angle = (i / steps) * 2 * Math.PI;
+    const dLat = (radiusMeters / R) * Math.cos(angle) * (180 / Math.PI);
+    const dLng = (radiusMeters / R) * Math.sin(angle) / Math.cos(latRad) * (180 / Math.PI);
+    coords.push([lng + dLng, lat + dLat]);
+  }
+  return { type: 'Polygon', coordinates: [coords] };
+}
+
+function addBlastLayers() {
+  S.map.addSource('blast-rings', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  S.map.addLayer({
+    id: 'blast-fill', type: 'fill', source: 'blast-rings',
+    paint: { 'fill-color': ['case', ['==', ['get', 'ring'], 'hot'], 'rgba(255,42,85,0.10)', 'rgba(255,170,0,0.06)'], 'fill-opacity': 1 },
+  });
+  S.map.addLayer({
+    id: 'blast-line', type: 'line', source: 'blast-rings',
+    paint: { 'line-color': ['case', ['==', ['get', 'ring'], 'hot'], '#ff2a55', '#ffaa00'], 'line-width': 1.5, 'line-dasharray': ['case', ['==', ['get', 'ring'], 'hot'], [], [3, 3]] },
   });
 }
 
-// Load zones from API
-async function loadZones() {
-  try {
-    const data = await api("/v1/zones");
-    if (!mapReady) return;
-    const features = (data.zones || []).map((z) => ({
-      type: "Feature",
-      geometry: z.polygon_geojson,
-      properties: { zone_id: z.zone_id, name: z.name },
-    }));
-    map.getSource("zones")?.setData({
-      type: "FeatureCollection",
-      features,
+function updateBlastRings(eventId) {
+  if (!S.mapReady || !S.map.getSource('blast-rings')) return;
+  const feat = (S.events || []).find((e) => e.event_id === eventId);
+  if (!feat || feat.state !== 'active') {
+    S.map.getSource('blast-rings').setData({ type: 'FeatureCollection', features: [] });
+    return;
+  }
+  const detail = S.selectedDetail;
+  let center = null;
+  if (detail && detail.event && detail.event.h3_center) center = detail.event.h3_center;
+  if (!center && detail && detail.signals && detail.signals.length) {
+    const sig = detail.signals[0];
+    if (sig.lat != null && sig.lon != null) center = [sig.lat, sig.lon];
+  }
+  if (!center) return;
+  const [lat, lng] = center;
+  const radii = BLAST_RADII[feat.category] || [300, 800];
+  const feats = [
+    { type: 'Feature', geometry: circleGeojson(lat, lng, radii[0]), properties: { ring: 'hot' } },
+    { type: 'Feature', geometry: circleGeojson(lat, lng, radii[1]), properties: { ring: 'caution' } },
+  ];
+  S.map.getSource('blast-rings').setData({ type: 'FeatureCollection', features: feats });
+  S.map.flyTo({ center: [lng, lat], zoom: 13, pitch: 55, bearing: MAP_BEARING, speed: 1.2, curve: 1.4 });
+  showTargetLock();
+  setTimeout(() => hideTargetLock(), 800);
+}
+
+function showTargetLock() {
+  const el = $('target-lock');
+  if (el) el.classList.remove('hidden');
+}
+function hideTargetLock() {
+  const el = $('target-lock');
+  if (el) el.classList.add('hidden');
+}
+
+/* ---------- selection / dossier ---------- */
+function selectEvent(eventId) {
+  S.selectedId = eventId;
+  document.querySelectorAll('.alert-row.selected').forEach((el) => el.classList.remove('selected'));
+  document.querySelectorAll('.review-row.selected').forEach((el) => el.classList.remove('selected'));
+  const row = document.querySelector('.alert-row[data-event-id="' + eventId + '"], .review-row[data-event-id="' + eventId + '"], .bg-row[data-event-id="' + eventId + '"]');
+  if (row) row.classList.add('selected');
+  updateBlastRings(eventId);
+  api('/v1/events/' + encodeURIComponent(eventId)).then((detail) => {
+    S.selectedDetail = detail;
+    renderDossier(detail);
+  }).catch(() => {});
+}
+
+function deselectEvent() {
+  S.selectedId = null;
+  S.selectedDetail = null;
+  document.querySelectorAll('.alert-row.selected').forEach((el) => el.classList.remove('selected'));
+  document.querySelectorAll('.review-row.selected').forEach((el) => el.classList.remove('selected'));
+  if (S.mapReady && S.map.getSource('blast-rings')) {
+    S.map.getSource('blast-rings').setData({ type: 'FeatureCollection', features: [] });
+  }
+  renderEmptyDossier();
+}
+
+function renderEmptyDossier() {
+  const d = $('hud-dossier');
+  d.innerHTML = '<div class="dossier-empty"><div class="section-label">TARGET INTEL DOSSIER</div><div class="dossier-empty-title">TARGET NOT ACQUIRED</div><div class="dossier-empty-sub">Select an event from the feed to load its dossier.</div></div>';
+}
+
+function renderDossier(detail) {
+  const ev = detail.event || {};
+  const brief = ev.brief || {};
+  const signals = detail.signals || [];
+  const versions = detail.versions || [];
+  const reviews = detail.reviews || [];
+  const h3c = ev.h3_center;
+  const d = $('hud-dossier');
+  const conf = ev.confidence || 0;
+  const sev = ev.severity || 'low';
+  const ringColor = conf >= 0.85 ? '#ff2a55' : conf >= 0.65 ? '#ffaa00' : conf >= 0.40 ? '#00f0ff' : '#64748b';
+  const circumference = 2 * Math.PI * 40;
+  const offset = circumference * (1 - conf);
+
+  let html = '<div class="section-label">TARGET INTEL DOSSIER</div>';
+  html += '<div class="dossier-header">';
+  html += '<button class="dossier-close">X</button>';
+  html += '<div>';
+  html += '<div class="dossier-place">' + escapeHtml(ev.place || 'UNRESOLVED') + '</div>';
+  html += '<div class="dossier-coords">' + (h3c ? h3c[0].toFixed(6) + '\u00b0 N, ' + h3c[1].toFixed(6) + '\u00b0 E' : '\u2014') + '</div>';
+  html += '<div class="dossier-h3">' + escapeHtml(ev.h3_r7 || '\u2014') + '</div>';
+  html += '<div class="dossier-badges"><span class="cat-tag">' + escapeHtml((ev.category || 'other').toUpperCase()) + '</span><span class="sev-badge">' + escapeHtml(sev.toUpperCase()) + '</span><span>V' + (ev.version || 1) + '</span></div>';
+  html += '</div></div>';
+
+  // confidence gauge
+  html += '<div class="section-label">CONFIDENCE GAUGE</div>';
+  html += '<div class="conf-wrap"><svg class="confidence-gauge" viewBox="0 0 110 110">';
+  html += '<circle cx="55" cy="55" r="40" fill="none" stroke="rgba(0,240,255,0.08)" stroke-width="8"/>';
+  html += '<circle cx="55" cy="55" r="40" fill="none" stroke="' + ringColor + '" stroke-width="8" stroke-dasharray="' + circumference + '" stroke-dashoffset="' + offset + '" stroke-linecap="round" transform="rotate(-90 55 55)"/>';
+  html += '<text class="gauge-label" x="55" y="62">' + conf.toFixed(2) + '</text>';
+  html += '<text class="gauge-sub" x="55" y="80">CONFIDENCE</text>';
+  html += '</svg></div>';
+
+  // corroboration matrix
+  const origins = brief.origins || [];
+  html += '<div class="section-label">SIGNAL CORROBORATION</div><div class="corro-matrix">';
+  origins.forEach((o) => {
+    const st = (o.source_types && o.source_types[0]) || '?';
+    html += '<div class="corro-row"><span class="source-badge">' + escapeHtml(st.toUpperCase()) + '</span> ' + escapeHtml((o.signal_count || 0).toString()) + ' signal(s) \u00b7 w=' + (o.weight || 0).toFixed(2) + '</div>';
+  });
+  const sigTotal = brief.signal_count || 0;
+  const oriTotal = brief.origin_count || 0;
+  const noisyor = origins.reduce((acc, o) => acc * (1 - (o.weight || 0)), 1);
+  html += '<div class="corro-summary">' + sigTotal + ' signals &rarr; ' + oriTotal + ' origins &rarr; noisy-OR = ' + (1 - noisyor).toFixed(2) + '</div></div>';
+
+  // blast radius intel
+  const radii = BLAST_RADII[ev.category] || [300, 800];
+  html += '<div class="section-label">BLAST RADIUS</div>';
+  html += '<div class="blast-line"><span>HOT ZONE:</span> <b>' + radii[0] + 'm</b></div>';
+  html += '<div class="blast-line"><span>CAUTION:</span> <b>' + radii[1] + 'm</b></div>';
+
+  // delivery & timing
+  const ttd = ev.time_to_detect_seconds != null ? ev.time_to_detect_seconds : null;
+  html += '<div class="section-label">DELIVERY &amp; TIMING</div>';
+  html += '<div class="blast-line"><span>TTD:</span> <b>' + (ttd != null ? ttd + 's' : '\u2014') + '</b></div>';
+
+  // channels from alerts
+  const channels = (ev.channels || []);
+  html += '<div class="blast-line"><span>CHANNELS:</span> <b>' + channels.length + ' active</b></div>';
+  channels.forEach((ch) => {
+    const cls = ch.sent_count > 0 ? 'delivered' : (ch.pending_count > 0 ? 'pending' : 'failed');
+    html += '<div class="blast-line"><span>CHANNEL ' + escapeHtml(ch.channel.toUpperCase()) + ':</span> <span class="delivery-badge ' + cls + '">' + escapeHtml(ch.channel.toUpperCase()) + ' sent=' + ch.sent_count + ' failed=' + ch.failed_count + ' pending=' + ch.pending_count + '</span>';
+    if (ch.last_error) html += ' <span class="meta-note">error: ' + escapeHtml(ch.last_error.slice(0, 60)) + '</span>';
+    html += '</div>';
+  });
+
+  // signals
+  html += '<div class="section-label">SIGNALS (' + signals.length + ')</div><div class="signals-list">';
+  signals.forEach((sig) => {
+    const st = sig.source_type || 'other';
+    html += '<div class="signal-row"><div class="sig-meta">[' + escapeHtml(st.toUpperCase()) + '] ' + escapeHtml(sig.source_id || '\u2014') + ' \u00b7 conf ' + (sig.category_confidence || 0).toFixed(2) + '</div>';
+    html += '<div class="sig-text">' + escapeHtml(sig.text || '') + '</div></div>';
+  });
+  html += '</div>';
+
+  // versions
+  html += '<div class="section-label">VERSIONS</div>';
+  versions.forEach((v) => {
+    const b = v.brief || {};
+    const mat = b.last_material_change ? '<span class="material-badge">MATERIAL</span>' : '';
+    html += '<div class="version-row"><span class="v-number">V' + (v.version || 1) + '</span> ' + escapeHtml(v.category || '\u2014') + ' ' + escapeHtml((v.severity || 'low').toUpperCase()) + ' ' + (v.confidence || 0).toFixed(2) + ' ' + fmtTime(v.last_updated_at) + ' ' + mat + '</div>';
+  });
+
+  // reviews history
+  html += '<div class="section-label">REVIEW HISTORY</div>';
+  if (reviews.length) {
+    reviews.forEach((r) => {
+      const det = {};
+      try { det = JSON.parse(r.detail || '{}'); } catch (ex) {}
+      const action = (r.action || '').replace('event.review.', '').toUpperCase();
+      html += '<div class="review-hist-row"><span class="action-badge">' + escapeHtml(action) + '</span> ' + escapeHtml((r.actor || '').slice(0, 8)) + ' ' + fmtTime(r.at) + '</div>';
     });
-  } catch (e) {
-    console.error("loadZones failed", e);
+  } else {
+    html += '<div class="review-hist-row">none</div>';
   }
+
+  // metadata footer
+  html += '<div class="section-label">METADATA</div><div class="meta-list">';
+  html += '<div><span>Event UUID</span> <span class="mono">' + escapeHtml(ev.event_id || '\u2014') + '</span></div>';
+  html += '<div><span>H3 R7</span> <span class="mono">' + escapeHtml(ev.h3_r7 || '\u2014') + '</span></div>';
+  html += '<div><span>H3 R8</span> <span class="mono">' + escapeHtml(ev.h3_r8 || '\u2014') + '</span></div>';
+  html += '<div><span>Precision</span> <span class="mono">' + escapeHtml(ev.location_precision || '\u2014') + '</span></div>';
+  html += '<div><span>State</span> <span class="mono">' + escapeHtml(ev.state || '\u2014') + '</span></div>';
+  html += '<div><span>First seen</span> <span class="mono">' + fmtTime(ev.first_seen_at || ev.first_seen) + '</span></div>';
+  html += '<div><span>Last updated</span> <span class="mono">' + fmtTime(ev.last_updated_at) + '</span></div>';
+  html += '</div>';
+
+  d.innerHTML = html;
+  const closeBtn = d.querySelector('.dossier-close');
+  if (closeBtn) closeBtn.addEventListener('click', () => deselectEvent());
 }
 
-// Rendering functions
-
-function renderKPIStrip() {
-  document.querySelector("[data-kpi=alerts_24h]").textContent =
-    overview.alerts_24h === undefined ? "â€”" : overview.alerts_24h;
-  document.querySelector(
-    "[data-kpi=telegram_sent_24h]"
-  ).textContent =
-    overview.telegram_sent_24h === undefined ? "â€”" : overview.telegram_sent_24h;
-  const failedEl = document.querySelector("[data-kpi=telegram_failed_24h]");
-  failedEl.textContent =
-    overview.telegram_failed_24h === undefined
-      ? "â€”"
-      : overview.telegram_failed_24h;
-  if ((overview.telegram_failed_24h || 0) > 0)
-    failedEl.parentElement.setAttribute("data-alert", "fail");
-  else failedEl.parentElement.removeAttribute("data-alert");
-  document.querySelector("[data-kpi=review_pending]").textContent =
-    overview.review_pending === undefined
-      ? "â€”"
-      : overview.review_pending;
-  document.querySelector("[data-kpi=zones_active]").textContent =
-    overview.zones_active === undefined ? "â€”" : overview.zones_active;
+/* ---------- tabs ---------- */
+function switchTab(name) {
+  S.tab = name;
+  document.querySelectorAll('.tab').forEach((t) => { t.classList.toggle('active', t.getAttribute('data-tab') === name); });
+  ['alerts', 'review', 'background'].forEach((t) => { $('tab-' + t).classList.toggle('hidden', t !== name); });
+  if (name === 'alerts') renderAlertsTab();
+  else if (name === 'review') renderReviewTab();
+  else if (name === 'background') renderBackgroundTab();
 }
 
 function renderAlertsTab() {
-  const container = document.getElementById("tab-alerts");
-  document.getElementById("count-alerts").textContent = alerts.length;
-  if (!alerts.length) {
-    container.innerHTML =
-      '<p class="empty-state">NO ALERTS IN LAST 24H</p>' +
-      '<p class="empty-subtitle">Alerts appear here when a zone-matched event crosses its threshold and the outbox delivers it.</p>';
-    return;
-  }
-  container.innerHTML = alerts
-    .map(renderAlertRow)
-    .join("");
-  // Delegate card clicks
-  container
-    .querySelectorAll("[data-event-id]")
-    .forEach((el) =>
-      el.addEventListener("click", () => loadDetail(el.dataset.eventId))
-    );
-}
-
-// Render a single alert row
-function renderAlertRow(a) {
-  const cm = categoryMeta(a.category);
-  const place = a.brief?.place || "UNRESOLVED LOCATION";
-  const headline = a.brief?.headline || `${a.category} event`;
-  // First-hand flag: does any origin source_types include 'report'?
-  const origins = a.brief?.origins || [];
-  const hasReport =
-    origins &&
-    origins.length > 0 &&
-    origins.some(
-      (o) => (o.source_types || []).includes("report")
-    );
-  const deliveryStatus = a.delivery_status || "pending";
-  const deliveryClass = deliveryStatus; // 'delivered' | 'failed' | 'pending'
-  return `<div class="alert-row ${a.severity}" data-event-id="${escapeHtml(
-    a.event_id
-  )}">
-    <div class="alert-row-top">
-      <span class="cat-tag" data-category="${escapeHtml(
-        a.category
-      )}">${icon(cm.icon)} ${escapeHtml(a.category.toUpperCase())}</span>
-      <span class="sev-badge" data-sev="${escapeHtml(
-        a.severity
-      )}">${escapeHtml(a.severity.toUpperCase())}</span>
-      ${hasReport
-        ? `<span class="source-badge firsthand">FIRSTHAND</span>`
-        : ""}
-      <span class="ver-tag">v${a.version}</span>
-    </div>
-    <div class="alert-row-place">${escapeHtml(place)}</div>
-    <div class="alert-row-headline">${escapeHtml(headline)}</div>
-    <div class="alert-row-meta">
-      <span>${escapeHtml(a.zone_name || "â€”")}</span>
-      <span>conf ${Number(a.confidence).toFixed(2)}</span>
-      <span class="delivery-badge ${deliveryClass}">
-        ${icon("check")}
-        ${escapeHtml((a.channel || "").toUpperCase())}
-        ${deliveryStatus === "delivered"
-          ? `DELIVERED Â· ${escapeHtml(
-              formatTime(a.sent_at).slice(11, 19)
-            )}`
-          : deliveryStatus === "failed"
-          ? `FAILED`
-          : `PENDING`}
-        ${deliveryStatus === "failed" && a.last_error
-          ? `<span>${escapeHtml(a.last_error.slice(0, 32))}</span>`
-          : ""}
-      </span>
-    </div>
-  </div>`;
+  const panel = $('tab-alerts');
+  const alerts = (S.alerts || []);
+  let html = '';
+  alerts.forEach((a) => {
+    const zonesStr = (a.zones || []).map((z) => escapeHtml(z.name || 'N zones')).join(', ') || '\u2014';
+    const channelsHtml = (a.channels || []).map((ch) => {
+      const cls = ch.sent_count > 0 ? 'delivered' : (ch.pending_count > 0 ? 'pending' : 'failed');
+      const tip = ch.last_error ? ' title="' + escapeHtml(ch.last_error.slice(0, 60)) + '"' : '';
+      return '<span class="delivery-badge ' + cls + '"' + tip + '>' + icon(ch.channel.toUpperCase()) + ' ' + escapeHtml(ch.channel.toUpperCase()) + ' ' + ch.sent_count + '</span>';
+    }).join('');
+    const ttd = a.time_to_detect_seconds != null ? ' \u00b7 TTD ' + a.time_to_detect_seconds + 's' : '';
+    html += '<div class="alert-row ' + (a.severity === 'critical' ? 'critical' : a.severity === 'high' ? 'high' : '') + '" data-event-id="' + escapeHtml(a.event_id) + '">';
+    html += '<div class="alert-row-top"><span class="cat-tag">' + escapeHtml((a.category || 'other').toUpperCase()) + '</span><span class="sev-badge">' + escapeHtml((a.severity || 'low').toUpperCase()) + '</span><span class="sev-badge">V' + a.version + '</span></div>';
+    html += '<div class="alert-row-place">' + escapeHtml(a.brief && a.brief.place ? a.brief.place : '\u2014') + '</div>';
+    html += '<div class="alert-row-headline">' + escapeHtml((a.brief && a.brief.headline) ? a.brief.headline : '\u2014') + '</div>';
+    html += '<div class="alert-row-meta"><span>' + zonesStr + '</span><span>\u00b7 conf ' + (a.confidence || 0).toFixed(2) + '</span>' + (ttd ? '<span>' + ttd + '</span>' : '') + '<span>' + channelsHtml + '</span></div>';
+    html += '</div>';
+  });
+  panel.innerHTML = html || '<div class="empty-note">No alerts</div>';
+  $('count-alerts').textContent = alerts.length;
 }
 
 function renderReviewTab() {
-  const container = document.getElementById("tab-review");
-  document.getElementById("count-review").textContent = reviewQueue.length;
-  if (!reviewQueue.length) {
-    container.innerHTML =
-      '<p class="empty-state">REVIEW QUEUE EMPTY</p>' +
-      '<p class="empty-subtitle">Mid-confidence events appear here for analyst confirmation.</p>';
-    return;
-  }
-  container.innerHTML = reviewQueue.map(renderReviewRow).join("");
-  // Delegate card clicks (but not button clicks)
-  container.querySelectorAll("[data-event-id]").forEach((el) => {
-    el.addEventListener("click", (e) => {
-      if (e.target.closest("button")) return;
-      loadDetail(el.dataset.eventId);
-    });
+  const panel = $('tab-review');
+  const events = (S.events || []).filter((e) => e.state === 'active' && e.confidence >= 0.40 && e.confidence < 0.65);
+  let html = '';
+  events.forEach((e) => {
+    const brief = e.brief || {};
+    html += '<div class="review-row" data-event-id="' + escapeHtml(e.event_id) + '">';
+    html += '<div class="review-row-top"><span class="cat-tag">' + escapeHtml((e.category || 'other').toUpperCase()) + '</span><span class="sev-badge">' + escapeHtml((e.severity || 'low').toUpperCase()) + '</span><span class="sev-badge">V' + e.current_version + '</span><span class="conf-pill">' + (e.confidence || 0).toFixed(2) + '</span></div>';
+    html += '<div class="review-row-place">' + escapeHtml(e.place || brief.place || '\u2014') + '</div>';
+    html += '<div class="review-row-headline">' + escapeHtml(brief.headline || '\u2014') + '</div>';
+    html += '<div class="review-row-actions"><button class="btn-confirm">CONFIRM</button><button class="btn-reject">REJECT</button></div>';
+    html += '</div>';
   });
-  // Delegate confirm/reject buttons
-  container.querySelectorAll("[data-action=confirm]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const eid = btn.closest("[data-event-id]").dataset.eventId;
-      submitReview(eid, "confirm");
-    });
-  });
-  container.querySelectorAll("[data-action=reject]").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const eid = btn.closest("[data-event-id]").dataset.eventId;
-      submitReview(eid, "reject");
-    });
-  });
-}
-
-function renderReviewRow(ev) {
-  const cm = categoryMeta(ev.category);
-  const place = ev.brief?.place || ev.place || "UNRESOLVED LOCATION";
-  return `<div class="review-row" data-event-id="${escapeHtml(
-    ev.event_id
-  )}">
-    <div class="alert-row-top">
-      <span class="cat-tag" data-category="${escapeHtml(
-        ev.category
-      )}">${icon(cm.icon)} ${escapeHtml(ev.category.toUpperCase())}</span>
-      <span class="sev-badge" data-sev="${escapeHtml(
-        ev.severity
-      )}">${escapeHtml(ev.severity.toUpperCase())}</span>
-      <span class="ver-tag">conf ${Number(ev.confidence).toFixed(2)}</span>
-      <span class="ver-tag">v${ev.current_version || "?"}</span>
-    </div>
-    <div class="alert-row-place">${escapeHtml(place)}</div>
-    <div class="alert-row-headline">
-      ${escapeHtml(ev.brief?.headline || "")}
-    </div>
-    <div class="review-row-actions">
-      <button class="btn-confirm" data-action="confirm">CONFIRM</button>
-      <button class="btn-reject" data-action="reject">REJECT</button>
-    </div>
-  </div>`;
-}
-
-async function submitReview(eventId, action) {
-  try {
-    await api("/v1/events/" + eventId + "/review", {
-      method: "POST",
-      body: JSON.stringify({ action, note: `operator ${action}` }),
-    });
-    showToast({
-      type: action === "confirm" ? "success" : "alert",
-      msg: `Event ${action}ed`,
-      sub: eventId.slice(0, 8),
-    });
-    await loadAll();
-  } catch (e) {
-    showToast({ type: "alert", msg: `Review failed: ${e.message || "error"}` });
-  }
+  panel.innerHTML = html || '<div class="empty-note">No events in review band</div>';
+  $('count-review').textContent = events.length;
 }
 
 function renderBackgroundTab() {
-  const container = document.getElementById("tab-background");
-  document.getElementById("count-background").textContent =
-    backgroundSignals.length;
-  if (!backgroundSignals.length) {
-    container.innerHTML =
-      '<p class="empty-state">NO BACKGROUND SIGNALS</p>' +
-      '<p class="empty-subtitle">Raw signals from RSS, weather, and reports appear here.</p>';
-    return;
-  }
-  container.innerHTML = backgroundSignals
-    .map((s) => {
-      const firstOrigin = (s.brief?.origins?.[0]?.source_types?.[0]) || "other";
-      return `<div class="bg-row" data-event-id="${escapeHtml(
-        s.event_id
-      )}">
-        <span class="source-badge" data-src="${escapeHtml(
-          firstOrigin
-        )}">${escapeHtml(firstOrigin.toUpperCase())}</span>
-        <span
-          style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
-        >
-          ${escapeHtml(s.brief?.place || "unresolved")} Â·
-          ${escapeHtml(s.brief?.headline || s.category)}
-        </span>
-        <span class="bg-row-time">
-          ${escapeHtml(
-            formatTime(s.first_seen_at).slice(11, 16)
-          )}
-        </span>
-      </div>`;
-    })
-    .join("");
-  container
-    .querySelectorAll("[data-event-id]")
-    .forEach((el) =>
-      el.addEventListener("click", () => loadDetail(el.dataset.eventId))
-    );
-}
-
-// Render all three tabs + KPI strip
-function renderAll() {
-  renderKPIStrip();
-  renderAlertsTab();
-  renderReviewTab();
-  renderBackgroundTab();
-  updateMapLayers();
-}
-
-// Load all data from API and partition into tabs
-async function loadAll() {
-  try {
-    const [evData, alData, ovData] = await Promise.all([
-      api("/v1/events?state=active&limit=200"),
-      api("/v1/alerts?limit=100"),
-      api("/v1/overview"),
-    ]);
-    allEvents = evData.events || [];
-    alerts = alData.alerts || [];
-    overview = ovData || {};
-    // Partition
-    // Review band: state='active' AND confidence in [0.40, 0.65)
-    reviewQueue = allEvents.filter((ev) => {
-      const c = Number(ev.confidence || 0);
-      return c >= 0.40 && c < 0.65;
-    });
-    // Background: events NOT alerted and confidence < 0.40
-    const alertedEventIds = new Set(alerts.map((a) => a.event_id));
-    backgroundSignals = allEvents.filter((ev) => {
-      const c = Number(ev.confidence || 0);
-      return !alertedEventIds.has(ev.event_id) && c < 0.40;
-    });
-    renderAll();
-  } catch (e) {
-    if (e.status === 401) {
-      handleAuthLoss();
-      return;
-    }
-    console.error("loadAll failed", e);
-  }
-}
-
-// Map fit to data bounds
-function fitToData() {
-  if (!mapReady || !map) return;
-  const bounds = new maplibregl.LatLngBounds();
-  for (const ev of allEvents) {
-    if (ev.h3_center) {
-      bounds.extend([ev.h3_center.lat, ev.h3_center.lon]);
-    }
-  }
-  if (bounds.isEmpty()) return;
-  map.fitBounds(bounds.extend, { padding: 20 });
-}
-
-// Detail view
-
-function showView(which) {
-  // Toggle section visibility
-  ["login", "feed", "detail"].forEach((v) => {
-    const el = document.getElementById(v + "-view");
-    if (el) el.classList.toggle("hidden", v !== which);
+  const panel = $('tab-background');
+  const events = (S.events || []).filter((e) => e.state === 'active' && (e.confidence || 0) < 0.40);
+  let html = '';
+  events.forEach((e) => {
+    const brief = e.brief || {};
+    const st = (brief.origins && brief.origins[0] && brief.origins[0].source_types && brief.origins[0].source_types[0]) || 'other';
+    html += '<div class="bg-row" data-event-id="' + escapeHtml(e.event_id) + '">';
+    html += '<div class="source-badge ' + escapeHtml(st) + '">' + escapeHtml(st.toUpperCase()) + '</div>';
+    html += '<div class="bg-info">' + escapeHtml(e.place || brief.place || '\u2014') + ' \u00b7 ' + escapeHtml(brief.headline || '\u2014') + '</div>';
+    html += '<div class="bg-time">' + fmtTime(e.first_seen_at || e.last_updated_at) + '</div>';
+    html += '</div>';
   });
-  // CRITICAL: clear and hide bg canvas when leaving login
-  if (which !== "login") {
-    bgCanvasPaused = true;
-    const canvas = document.getElementById("bg-canvas");
-    if (canvas) {
-      const ctx = canvas.getContext("2d");
-      if (ctx) {
-        ctx.clearRect(0, 0, bgCanvasWidth, bgCanvasHeight);
-      }
-      canvas.style.display = "none";
-    }
-  } else {
-    bgCanvasPaused = false;
-    canvas.style.display = "";
-    initLoginCanvas();
-  }
-  // Resize map when showing feed
-  if (which === "feed" && map) setTimeout(() => map.resize(), 50);
+  panel.innerHTML = html || '<div class="empty-note">No background events</div>';
+  $('count-background').textContent = events.length;
 }
 
-async function loadDetail(eventId) {
-  currentEventId = eventId;
-  showView("detail");
-  document.getElementById("detail-uuid").textContent = eventId;
-  const container = document.getElementById("detail-content");
-  container.innerHTML = `<div class="panel" style="max-width:900px;margin:40px auto;">
-    <div class="skeleton-line tall short"></div>
-  </div>`;
-  try {
-    const detail = await api("/v1/events/" + encodeURIComponent(eventId));
-    renderDetail(detail);
-  } catch (e) {
-    if (e.status === 401) {
-      handleAuthLoss();
+/* ---------- data loading ---------- */
+function setKpi(id, val) {
+  const el = $(id);
+  if (!el) return;
+  el.textContent = val != null ? String(val) : '\u2014';
+}
+
+function renderKPI() {
+  const o = S.overview || {};
+  setKpi('kpi-alerts-24h', o.alerts_24h);
+  setKpi('kpi-tg-sent', o.telegram_sent_24h);
+  setKpi('kpi-tg-failed', o.telegram_failed_24h);
+  setKpi('kpi-review', o.review_pending);
+  setKpi('kpi-zones', o.zones_active);
+  const n = $('node-count');
+  if (n) n.textContent = (S.events || []).length;
+}
+
+function loadAll() {
+  Promise.all([
+    api('/v1/alerts?limit=100'),
+    api('/v1/overview'),
+    api('/v1/events?state=all&limit=200'),
+  ]).then((results) => {
+    S.alerts = results[0].alerts || [];
+    S.overview = results[1] || {};
+    S.events = (results[2].events || []).filter((e) => e.state === 'active');
+    renderKPI();
+    if (S.tab === 'alerts') renderAlertsTab();
+    else if (S.tab === 'review') renderReviewTab();
+    else if (S.tab === 'background') renderBackgroundTab();
+    updateMapData();
+  }).catch((err) => {
+    console.error('loadAll failed', err.message);
+  });
+}
+
+function submitReview(eventId, action) {
+  api('/v1/events/' + encodeURIComponent(eventId) + '/review', {
+    method: 'POST',
+    body: JSON.stringify({ action, note: '' }),
+    headers: { 'Content-Type': 'application/json' },
+  }).then(() => {
+    loadAll();
+    if (S.selectedId === eventId) deselectEvent();
+  }).catch((err) => {
+    console.error('review failed', err.message);
+  });
+}
+
+/* ---------- init ---------- */
+document.addEventListener('DOMContentLoaded', () => {
+  initRadar();
+  $('login-form').addEventListener('submit', onLogin);
+  $('logout-btn').addEventListener('click', onLogout);
+  document.addEventListener('click', (e) => {
+    const tab = e.target.closest('.tab[data-tab]');
+    if (tab) { switchTab(tab.getAttribute('data-tab')); return; }
+    const row = e.target.closest('.alert-row[data-event-id], .review-row[data-event-id], .bg-row[data-event-id]');
+    if (row) { selectEvent(row.getAttribute('data-event-id')); return; }
+    const btn = e.target.closest('.btn-confirm, .btn-reject');
+    if (btn) {
+      const row = btn.closest('.review-row[data-event-id]');
+      if (row) {
+        submitReview(row.getAttribute('data-event-id'), btn.classList.contains('btn-confirm') ? 'confirm' : 'reject');
+        e.stopPropagation();
+        return;
+      }
+    }
+    const backBtn = e.target.closest('[data-action="back"]');
+    if (backBtn) {
+      const detail = document.getElementById('detail-view');
+      if (detail) detail.classList.add('hidden');
+      $('feed-view').classList.remove('hidden');
+      deselectEvent();
+      e.stopPropagation();
       return;
     }
-    container.innerHTML = `<div class="error-box">Failed to load event: ${escapeHtml(
-      e.message || "unknown error"
-    )}</div>`;
-  }
-}
-
-// Build detail left panel (brief + gauge + signals + versions)
-function renderDetail(detail) {
-  const ev = detail.event || {};
-  const versions = detail.versions || [];
-  const signals = detail.signals || [];
-  const reviews = detail.reviews || [];
-  const place = ev.brief?.place || "UNRESOLVED LOCATION";
-  const cm = categoryMeta(ev.category);
-  const conf = Number(ev.confidence || 0);
-  const sev = ev.severity || "low";
-
-  // Determine delivery status from alerts list
-  const matchingAlerts = alerts.filter((a) => a.event_id === ev.event_id);
-  const deliveryHtml = matchingAlerts.length
-    ? `<div class="panel" style="margin-top:14px;">
-        <div class="section-title" style="margin-top:0;">ALERT DELIVERY</div>
-        ${matchingAlerts
-          .map(
-            (a) => `<div class="alert-row-meta" style="margin:6px 0;">
-              <span class="delivery-badge ${a.delivery_status || "pending"}">
-                ${icon("check")}
-                ${escapeHtml((a.channel || "").toUpperCase())}
-                ${escapeHtml(
-                  (a.delivery_status || "pending").toUpperCase()
-                )}
-              </span>
-              <span>${escapeHtml(a.zone_name || "")}</span>
-              ${a.sent_at
-                ? `<span>Â· ${escapeHtml(formatTime(a.sent_at))}</span>`
-                : ""}
-              ${a.last_error
-                ? `<span>Â· ${escapeHtml(
-                    a.last_error.slice(0, 40)
-                  )}</span>`
-                : ""}
-            </div>`
-          )
-          .join("")}
-      </div>`
-    : "";
-
-  // Build left panel HTML
-  const leftHtml = `<div class="detail-left">
-    <div class="event-hero">
-      <span class="cat-tag" data-category="${escapeHtml(
-        ev.category
-      )}">${icon(cm.icon)} ${escapeHtml(ev.category.toUpperCase())}</span>
-      <span class="sev-badge" data-sev="${escapeHtml(
-        sev
-      )}">${escapeHtml(sev.toUpperCase())}</span>
-      <div class="confidence-pill">
-        <div class="conf-number" style="color: ${confidenceColor(
-          conf
-        )}">${conf.toFixed(2)}</div>
-        <span class="conf-label-text">confidence</span>
-      </div>
-      <div class="conf-bar-detail">
-        <div class="conf-fill-detail"
-          style="width: ${conf * 100}%; background: ${confidenceBarColor(
-          conf
-        )}"></div>
-      </div>
-    </div>
-    <div class="detail-place">${escapeHtml(place)}</div>
-    <div class="detail-headline">${escapeHtml(
-      ev.brief?.headline || ""
-    )}</div>
-  </div>`;
-
-  // Build right panel: map + delivery + metadata + reviews + raw JSON
-  const rightHtml = `<div class="detail-right">
-    <div id="detail-map"></div>
-    <div id="detail-map-fallback">VECTOR ENGINE OFFLINE</div>
-    ${deliveryHtml}
-    <div class="metadata-card">
-      <h3 class="detail-heading">Metadata</h3>
-      <div class="meta-grid">
-        <div>
-          <span class="meta-row-label">Event ID</span>
-          <div class="meta-row-value">${escapeHtml(
-            String(ev.event_id || "")
-          )}</div>
-        </div>
-        <div>
-          <span class="meta-row-label">Category</span>
-          <div class="meta-row-value">${escapeHtml(ev.category)}</div>
-        </div>
-        <div>
-          <span class="meta-row-label">Severity</span>
-          <div class="meta-row-value ${severityClass(
-            sev
-          )}">${escapeHtml(sev)}</div>
-        </div>
-        <div>
-          <span class="meta-row-label">Confidence</span>
-          <div class="meta-row-value">${conf.toFixed(2)}</div>
-        </div>
-        <div>
-          <span class="meta-row-label">State</span>
-          <div class="meta-row-value">${escapeHtml(
-            String(ev.state || "active")
-          )}</div>
-        </div>
-        <div>
-          <span class="meta-row-label">H3 R7</span>
-          <div class="meta-row-value">${escapeHtml(
-            String(ev.h3_r7 || "â€”")
-          )}</div>
-        </div>
-        <div>
-          <span class="meta-row-label">H3 R8</span>
-          <div class="meta-row-value">${escapeHtml(
-            String(ev.h3_r8 || "â€”")
-          )}</div>
-        </div>
-        <div>
-          <span class="meta-row-label">Precision</span>
-          <div class="meta-row-value">${escapeHtml(
-            String(ev.location_precision || "â€”")
-          )}</div>
-        </div>
-        <div>
-          <span class="meta-row-label">First seen</span>
-          <div class="meta-row-value">${escapeHtml(
-            formatTime(ev.first_seen_at)
-          )}</div>
-        </div>
-        <div>
-          <span class="meta-row-label">Last updated</span>
-          <div class="meta-row-value">${escapeHtml(
-            formatTime(ev.last_updated_at)
-          )}</div>
-        </div>
-      </div>
-    </div>
-    <div class="reviews-card">
-      <h3 class="detail-heading">Review history</h3>
-      ${reviews.length > 0
-        ? reviews
-            .map(
-              (r) => `
-            <div class="review-row">
-              <span class="review-action ${
-                "review-" + (r.action || "unknown").toLowerCase()
-              }">
-                ${escapeHtml(String(r.action || "").toUpperCase())
-              }</span>
-              <div class="review-info">
-                <span class="review-actor">${escapeHtml(
-                  String(r.actor || "").slice(0, 8)
-                )}</span>
-                @ ${escapeHtml(formatTime(r.at))}
-                ${r.detail
-                  ? `<div class="review-note">${escapeHtml(r.detail)}</div>`
-                  : ""}
-              </div>
-            </div>`
-            )
-            .join("")
-        : ""}
-    </div>`;
-
-  document.getElementById("detail-content").innerHTML = `
-    <div class="detail-grid">
-      ${leftHtml}
-      <div class="detail-right-col">
-        ${rightHtml}
-      </div>
-    </div>`;
-  // Init detail map
-  initDetailMap(ev);
-  animateGauge();
-}
-
-// Category metadata helper
-function categoryMeta(cat) {
-  const icons = {
-    fire: "#icon-fire",
-    accident: "#icon-accident",
-    security: "#icon-security",
-    protest: "#icon-protest",
-    utility: "#icon-utility",
-    flood: "#icon-flood",
-    weather: "#icon-weather",
-    health: "#icon-health",
-    other: "#icon-other",
-  };
-  const colors = {
-    fire: "var(--cat-fire)",
-    accident: "var(--cat-accident)",
-    security: "var(--cat-security)",
-    protest: "var(--cat-protest)",
-    utility: "var(--cat-utility)",
-    flood: "var(--cat-flood)",
-    weather: "var(--cat-weather)",
-    health: "var(--cat-health)",
-    other: "var(--cat-other)",
-  };
-  return {
-    icon: icons[cat] || icons.other,
-    color: colors[cat] || colors.other,
-  };
-}
-
-// Signal/text helpers
-function severityClass(sev) {
-  return "sev-" + (sev || "low");
-}
-
-function confidenceColor(c) {
-  if (c < 0.4) return "var(--sev-low)";
-  if (c < 0.65) return "var(--sev-medium)";
-  if (c < 0.85) return "var(--sev-high)";
-  return "var(--sev-critical)";
-}
-
-function confidenceBarColor(c) {
-  if (c < 0.4) return "var(--sev-low)";
-  if (c < 0.65) return "var(--sev-medium)";
-  if (c < 0.85) return "var(--sev-high)";
-  return "var(--sev-critical)";
-}
-
-function icon(name) {
-  switch (name) {
-    case "fire":
-      return "#icon-fire";
-    case "accident":
-      return "#icon-accident";
-    case "security":
-      return "#icon-security";
-    case "protest":
-      return "#icon-protest";
-    case "utility":
-      return "#icon-utility";
-    case "flood":
-      return "#icon-flood";
-    case "weather":
-      return "#icon-weather";
-    case "health":
-      return "#icon-health";
-    case "check":
-      return "#icon-check";
-    case "x":
-      return "#icon-x";
-    case "clock":
-      return "#icon-clock";
-    default:
-      return "#icon-other";
-  }
-}
-
-// Back button delegation: listening on #detail-view because the static HTML button exists from page load
-document.addEventListener("click", function (e) {
-  if (e.target.closest("[data-action=back]")) {
-    e.stopPropagation();
-    showView("feed");
-    loadAll();
-  }
-});
-
-// SSE connection (if /v1/stream available)
-async function initSSE() {
-  try {
-    const evtSource = new EventSource("/v1/stream");
-    evtSource.onmessage = (e) => {
-      const msg = e.data;
-      // New alert prepended, refresh KPIs
-      loadAll();
-      showToast({ type: "info", msg: "New alert: " + msg.substring(0, 60) });
-    };
-    evtSource.onerror = () => {
-      console.error("SSE error, retrying in 5s");
-      setTimeout(initSSE, 5000);
-    };
-    sse = evtSource;
-  } catch (e) {
-    console.error("SSE init failed", e);
-    setTimeout(initSSE, 5000);
-  }
-}
-
-// Login canvas (radar background)
-function initLoginCanvas() {
-  const canvas = document.getElementById("bg-canvas");
-  if (!canvas) return;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  // Resize canvas
-  function resize() {
-    canvas.width = canvas.parentNode.clientWidth || 800;
-    canvas.height = canvas.parentNode.clientHeight || 600;
-    bgCanvasWidth = canvas.width;
-    bgCanvasHeight = canvas.height;
-  }
-  resize();
-  window.addEventListener("resize", resize);
-  // Draw a rotating radar-like sweep
-  bgCanvasPaused = false;
-  animId = null;
-  function animate() {
-    if (bgCanvasPaused) return;
-    ctx.clearRect(0, 0, bgCanvasWidth, bgCanvasHeight);
-    const now = Date.now();
-    const cx = bgCanvasWidth / 2;
-    const cy = bgCanvasHeight / 2;
-    const radius = Math.min(cx, cy) - 20;
-    // Outer circle
-    ctx.strokeStyle = "rgba(56,189,248,0.4)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.arc(cx, cy, radius, 0, 2 * Math.PI);
-    ctx.stroke();
-    // Rotating line
-    const angle = ((now / 1000) % 6) * Math.PI;
-    ctx.save();
-    ctx.rotate(angle);
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(cx + radius * 0.8, cy);
-    ctx.stroke();
-    ctx.restore();
-    // Tick marks every 30 degrees
-    ctx.strokeStyle = "rgba(56,189,248,0.6)";
-    for (let i = 0; i < 12; i++) {
-      const a = (i * Math.PI / 6) - angle;
-      const x1 = cx + Math.cos(a) * (radius - 10);
-      const y1 = cy + Math.sin(a) * (radius - 10);
-      const x2 = cx + Math.cos(a) * (radius - 25);
-      const y2 = cy + Math.sin(a) * (radius - 25);
-      ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.lineTo(x2, y2);
-      ctx.stroke();
-    }
-    bgCanvasAnim = requestAnimationFrame(animate);
-  }
-  animate();
-}
-
-// Auth & toast
-function showToast({ type, msg, sub }) {
-  const root = document.getElementById("toast-root");
-  if (!root) return;
-  const div = document.createElement("div");
-  div.className = "toast " + type;
-  div.textContent = msg + (sub ? " â€¢ " + sub : "");
-  root.appendChild(div);
-  setTimeout(() => div.remove(), 4000);
-}
-
-function handleAuthLoss() {
-  currentUser = null;
-  showToast({ type: "alert", msg: "Session expired, please sign in again" });
-  showView("login");
-  document.getElementById("login-error").textContent = "Session expired";
-}
-
-// Wiring on DOMContentLoaded
-document.addEventListener("DOMContentLoaded", function () {
+  });
   checkAuth();
-  initSSE();
-  initMap();
-  loadAll();
-  // Tab switching
-  document
-    .querySelectorAll(".tab-bar .tab")
-    .forEach((tab) =>
-      tab.addEventListener("click", function () {
-        activeTab = tab.dataset.tab;
-        switchTab(tab.dataset.tab);
-      })
-    );
 });
-
-// Tab switching
-function switchTab(name) {
-  activeTab = name;
-  document
-    .querySelectorAll(".tab-bar .tab")
-    .forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
-  document
-    .querySelectorAll(".tab-panel")
-    .forEach((p) => p.classList.toggle("hidden", p.id !== "tab-" + name));
-}
-
-// Initialize when the script loads
-initLoginCanvas();
-
-

@@ -144,20 +144,24 @@ def test_alerts_returns_joined_fields(tmp_path, monkeypatch):
     assert resp.status_code == 200
     data = resp.json()
     alerts = data["alerts"]
-    assert len(alerts) == 2
+    assert len(alerts) == 1
 
-    delivered = [a for a in alerts if a["channel"] == "sse"][0]
-    assert delivered["alert_id"] is not None
-    assert delivered["event_id"] == event_id
-    assert delivered["zone_name"] == "Zone A"
-    assert delivered["delivery_status"] == "delivered"
-    assert delivered["sent_at"] is not None
-    assert delivered["brief"]["headline"] == "Test headline"
-    assert delivered["attempts"] == 1
-
-    pending = [a for a in alerts if a["channel"] == "telegram"][0]
-    assert pending["delivery_status"] == "pending"
-    assert pending["attempts"] == 0
+    e = alerts[0]
+    assert e["event_id"] == event_id
+    assert e["version"] == 1
+    assert e["category"] == "fire"
+    assert e["severity"] == "high"
+    assert e["confidence"] == 0.8
+    assert e["h3_r7"] == "87589c984ffffff"
+    assert e["brief"]["headline"] == "Test headline"
+    assert e["zones"] == [{"zone_id": zone_id, "name": "Zone A"}]
+    assert len(e["channels"]) == 2
+    sse_ch = [c for c in e["channels"] if c["channel"] == "sse"][0]
+    assert sse_ch["sent_count"] == 1
+    assert sse_ch["pending_count"] == 0
+    telegram_ch = [c for c in e["channels"] if c["channel"] == "telegram"][0]
+    assert telegram_ch["pending_count"] == 1
+    assert telegram_ch["sent_count"] == 0
 
 
 def test_overview_returns_kpi_keys(tmp_path, monkeypatch):
@@ -168,7 +172,7 @@ def test_overview_returns_kpi_keys(tmp_path, monkeypatch):
     assert resp.status_code == 200
     data = resp.json()
     expected_keys = {"alerts_24h", "telegram_sent_24h", "telegram_failed_24h",
-                     "review_pending", "zones_active"}
+                     "review_pending", "zones_active", "events_active", "sources_enabled"}
     assert set(data.keys()) == expected_keys
     for k in expected_keys:
         assert isinstance(data[k], int)
