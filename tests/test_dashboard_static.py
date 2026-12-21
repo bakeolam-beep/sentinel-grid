@@ -1,4 +1,4 @@
-import sqlite3
+﻿import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from fastapi.testclient import TestClient
@@ -44,7 +44,8 @@ def test_root_returns_html(tmp_path, monkeypatch):
     assert resp.headers["content-type"].startswith("text/html")
     body = resp.text
     assert "<title>Sentinel Grid</title>" in body
-    assert "🛰️" in body
+    assert "icon-sprite" in body
+    assert "<svg" in body
 
 
 def test_app_js_served(tmp_path, monkeypatch):

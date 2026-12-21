@@ -1,5 +1,6 @@
-// Sentinel Grid dashboard — app.js
+﻿// Sentinel Grid dashboard — app.js
 // Auth, event list, event detail. Vanilla JS, no build step.
+// All untrusted content passes through escapeHtml() before DOM insertion.
 
 let currentUser = null;
 let currentEventId = null;
@@ -64,17 +65,17 @@ function confidenceBarColor(c) {
   return 'var(--sev-critical)';
 }
 
-function categoryEmoji(cat) {
+function categoryIcon(cat) {
   switch (cat) {
-    case 'fire': return '🔥';
-    case 'accident': return '🚗';
-    case 'security': return '🚨';
-    case 'protest': return '✊';
-    case 'utility': return '⚡';
-    case 'flood': return '🌊';
-    case 'weather': return '⛈️';
-    case 'health': return '⚕️';
-    default: return '⚠️';
+    case 'fire': return '#icon-fire';
+    case 'accident': return '#icon-accident';
+    case 'security': return '#icon-security';
+    case 'protest': return '#icon-protest';
+    case 'utility': return '#icon-utility';
+    case 'flood': return '#icon-flood';
+    case 'weather': return '#icon-weather';
+    case 'health': return '#icon-health';
+    default: return '#icon-other';
   }
 }
 
@@ -89,21 +90,6 @@ function categoryClass(cat) {
     case 'weather': return 'cat-weather';
     case 'health': return 'cat-health';
     default: return 'cat-other';
-  }
-}
-
-function categoryEmojiForDisplay(cat) {
-  switch (cat) {
-    case 'fire': return '🔥';
-    case 'accident': return '🚗';
-    case 'security': return '🚨';
-    case 'protest': return '✊';
-    case 'utility': return '⚡';
-    case 'flood': return '🌊';
-    case 'weather': return '⛈️';
-    case 'health': return '⚕️';
-    case 'other': return '⚠️';
-    default: return '⚠️';
   }
 }
 
@@ -279,7 +265,7 @@ function renderFilterPills() {
   order.forEach(cat => {
     if (present.has(cat)) {
       html += '<button class="filter-pill' + (activeCategory === cat ? ' active' : '') + '" data-category="' + escapeHtml(cat) + '">' +
-        categoryEmoji(cat) + ' ' + escapeHtml(cat.charAt(0).toUpperCase() + cat.slice(1)) + '</button>';
+        escapeHtml(cat.charAt(0).toUpperCase() + cat.slice(1)) + '</button>';
     }
   });
   root.innerHTML = html;
@@ -293,16 +279,20 @@ function renderEventCard(ev) {
   const coordsPlace = place && isCoords(place);
   const sev = ev.severity || 'low';
   const critical = sev === 'critical';
+  const iconRef = categoryIcon(cat);
   const placeHtml = place
     ? (coordsPlace
-        ? '<div class="event-place coords">⚠ ' + escapeHtml(place) + '</div>'
-        : '<div class="event-place">📍 ' + escapeHtml(place) + '</div>')
-    : '<div class="event-place" style="color: var(--text-muted)">📍 Unknown location</div>';
+        ? '<div class="event-place coords">' + escapeHtml(place) + '</div>'
+        : '<div class="event-place">' + escapeHtml(place) + '</div>')
+    : '<div class="event-place" style="color: var(--text-muted)">Unknown location</div>';
   return (
     '<div class="event-card" data-event-id="' + escapeHtml(ev.event_id) + '" style="--cat-accent: ' + categoryColorOf(cat) + '">' +
       '<span class="event-accent-bar" style="background: ' + categoryColorOf(cat) + '"></span>' +
       '<div class="event-top">' +
-        '<span class="event-category-pill ' + categoryClass(cat) + '">' + categoryEmoji(cat) + ' ' + escapeHtml(cat.toUpperCase()) + '</span>' +
+        '<span class="event-category-pill ' + categoryClass(cat) + '">' +
+          '<svg class="cat-icon" viewBox="0 0 24 24"><use xlink:href="' + escapeHtml(iconRef) + '"/></svg>' +
+          ' ' + escapeHtml(cat.toUpperCase()) +
+        '</span>' +
         '<span class="event-severity-badge ' + severityClass(sev) + (critical ? ' pulse-badge' : '') + '">' +
           '<span class="sev-dot"></span>' + escapeHtml(sev.toUpperCase()) +
         '</span>' +
@@ -345,14 +335,14 @@ function renderList() {
     if (allEvents.length === 0) {
       listEl.innerHTML =
         '<div class="empty-state">' +
-          '<div class="empty-emoji">🛰️</div>' +
+          '<svg class="empty-icon" viewBox="0 0 24 24"><use xlink:href="#icon-sentinel"/></svg>' +
           '<h3 class="empty-title">No active events</h3>' +
           '<p class="empty-subtitle">Signals will appear here as they are ingested.</p>' +
         '</div>';
     } else {
       listEl.innerHTML =
         '<div class="empty-state">' +
-          '<div class="empty-emoji">🔍</div>' +
+          '<svg class="empty-icon" viewBox="0 0 24 24"><use xlink:href="#icon-other"/></svg>' +
           '<h3 class="empty-title">No matching events</h3>' +
           '<p class="empty-subtitle">Try a different search or filter.</p>' +
         '</div>';
@@ -402,6 +392,35 @@ async function loadDetail(eventId) {
   }
 }
 
+function polygonPoints(polygon) {
+  if (!polygon || !polygon.coordinates || !polygon.coordinates.length) return '';
+  const ring = polygon.coordinates[0];
+  if (!ring || !ring.length) return '';
+  return ring.map(function (p) { return p[0] + ',' + p[1]; }).join(' ');
+}
+
+function normalizePolygonPoints(polyPointsStr) {
+  if (!polyPointsStr) return '';
+  const coords = polyPointsStr.split(' ').filter(p => p.trim());
+  if (coords.length < 2) return polyPointsStr;
+  const points = coords.map(p => {
+    const [x, y] = p.split(',').map(parseFloat);
+    return { x, y };
+  });
+  const minX = Math.min(...points.map(p => p.x));
+  const maxX = Math.max(...points.map(p => p.x));
+  const minY = Math.min(...points.map(p => p.y));
+  const maxY = Math.max(...points.map(p => p.y));
+  const rangeX = Math.max(maxX - minX, 1);
+  const rangeY = Math.max(maxY - minY, 1);
+  const normalized = points.map(p => {
+    const nx = ((p.x - minX) / rangeX) * 100;
+    const ny = ((p.y - minY) / rangeY) * 100;
+    return nx + ',' + ny;
+  });
+  return normalized.join(' ');
+}
+
 function renderDetail(detail) {
   const ev = detail.event || {};
   const versions = detail.versions || [];
@@ -415,14 +434,21 @@ function renderDetail(detail) {
 
   const placeHtml = (brief.place && brief.place !== '')
     ? '<div class="detail-place" ' + (isCoords(brief.place) ? 'style="font-family: var(--font-mono); color: var(--text-secondary)"' : '') + '>' +
-        (isCoords(brief.place) ? '⚠ ' + escapeHtml(brief.place) : '📍 ' + escapeHtml(brief.place)) +
+        escapeHtml(brief.place) +
       '</div>'
-    : '<div class="detail-place" style="color: var(--text-muted)">📍 Unknown location</div>';
+    : '<div class="detail-place" style="color: var(--text-muted)">Unknown location</div>';
+
+  // Server-computed H3 polygon from the API payload (no client-side h3-js).
+  const polyPoints = polygonPoints(ev.h3_polygon);
+  const center = ev.h3_center;
+  const centerText = (center && center.length === 2)
+    ? center[0].toFixed(5) + ', ' + center[1].toFixed(5)
+    : '';
 
   const versionsHtml = versions.map(function (v) {
     const vBrief = typeof v.brief === 'object' ? v.brief : {};
     const materialBadge = (vBrief.last_material_change)
-      ? '<span class="material-badge">◆ MATERIAL</span>'
+      ? '<span class="material-badge">MATERIAL</span>'
       : '';
     const vConf = typeof v.confidence === 'number' ? v.confidence : 0;
     return (
@@ -434,7 +460,7 @@ function renderDetail(detail) {
           '<span class="version-meta conf-value" style="color: ' + confidenceColor(vConf) + '">' + vConf.toFixed(2) + '</span>' +
         '</div>' +
         '<div class="version-times">' +
-          escapeHtml(formatTime(v.first_seen_at)) + ' → ' + escapeHtml(formatTime(v.last_updated_at)) +
+          escapeHtml(formatTime(v.first_seen_at)) + ' to ' + escapeHtml(formatTime(v.last_updated_at)) +
         '</div>' +
         materialBadge +
       '</div>'
@@ -461,13 +487,16 @@ function renderDetail(detail) {
 
   const containerHtml =
     '<div class="detail-back">' +
-      '<button id="back-btn" class="ghost-btn">← Back to events</button>' +
+      '<button id="back-btn" class="ghost-btn">Back to events</button>' +
     '</div>' +
     '<div class="detail-layout">' +
       '<div class="detail-left">' +
         '<div class="detail-card">' +
           '<div style="display:flex; justify-content:space-between; align-items:flex-start; gap: var(--space-3); margin-bottom: var(--space-4);">' +
-            '<span class="event-category-pill ' + categoryClass(cat) + '">' + categoryEmoji(cat) + ' ' + escapeHtml(cat.toUpperCase()) + '</span>' +
+            '<span class="event-category-pill ' + categoryClass(cat) + '">' +
+              '<svg class="cat-icon" viewBox="0 0 24 24"><use xlink:href="' + escapeHtml(categoryIcon(cat)) + '"/></svg>' +
+              ' ' + escapeHtml(cat.toUpperCase()) +
+            '</span>' +
             '<span class="event-severity-badge ' + severityClass(sev) + (sev === 'critical' ? ' pulse-badge' : '') + '">' +
               '<span class="sev-dot"></span>' + escapeHtml(sev.toUpperCase()) +
             '</span>' +
@@ -479,6 +508,9 @@ function renderDetail(detail) {
             '<span class="conf-label-text">confidence</span>' +
           '</div>' +
           '<div class="conf-bar-detail"><div class="conf-fill-detail" style="width: ' + (conf * 100) + '%; background: ' + confidenceBarColor(conf) + '"></div></div>' +
+          (polyPoints
+            ? '<div class="h3-map"><svg class="h3-polygon-svg" viewBox="0 0 100 100" preserveAspectRatio="xMidYMid meet"><polygon class="h3-polygon-shape" points="' + escapeHtml(normalizePolygonPoints(polyPoints)) + '"/></svg><div class="h3-center">center ' + escapeHtml(centerText) + '</div></div>'
+            : '') +
         '</div>' +
 
         '<div class="detail-section">' +

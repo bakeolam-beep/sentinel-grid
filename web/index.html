@@ -1,16 +1,28 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Sentinel Grid</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%9B%B0%EF%B8%8F%3C/text%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3ESVG%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+<svg class="icon-sprite" style="position:absolute;width:0;height:0;overflow:hidden;">
+    <symbol id="icon-sentinel" viewBox="0 0 24 24"><path d="M12 2L15 18H9L12 2ZM12 4L14 16H10L12 4Z"/></symbol>
+    <symbol id="icon-fire" viewBox="0 0 24 24"><path d="M12 2c1.11 0 2 .9 2 2s-1 2-2 2c-1 0-2-1-2-2S10.9 2 12 2ZM12 10c1.1 0 2 .9 2 2s-1 2-2 2c-1 0-2-1-2-2S10.9 10 12 10Z"/></symbol>
+    <symbol id="icon-accident" viewBox="0 0 24 24"><path d="M12 2c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4-1.79-4-4-4ZM12 14c1.11 0 2 .9 2 2s-1 2-2 2c-1 0-2-1-2-2S10.9 14 12 14Z"/></symbol>
+    <symbol id="icon-security" viewBox="0 0 24 24"><path d="M12 2c-2.21 0-4 1.79-4 4 0 1.11.89 2 2 2h4c1.11 0 2-.89 2-2 0-2.21-1.79-4-4-4ZM12 14c-1.1 0-2 .9-2 2s1 2 2 2 2-1 2-2-1-2-2-2Z"/></symbol>
+    <symbol id="icon-protest" viewBox="0 0 24 24"><path d="M12 2c-1.11 0-2 .9-2 2s1 2 2 2c1.11 0 2-.9 2-2S13.11 2 12 2ZM12 10c-1.11 0-2 .9-2 2s1 2 2 2c1.11 0 2-.9 2-2S13.11 10 12 10Z"/></symbol>
+    <symbol id="icon-utility" viewBox="0 0 24 24"><path d="M12 2c-1.66 0-3 1.34-3 3v4c0 1.66 1.34 3 3 3s3-1.34 3-3V5c0-1.66-1.34-3-3-3ZM12 12c-1.11 0-2 .9-2 2s1 2 2 2 2-1 2-2-1-2-2-2Z"/></symbol>
+    <symbol id="icon-flood" viewBox="0 0 24 24"><path d="M12 2c-1.11 0-2 .9-2 2v4c0 1.11.89 2 2 2s2-.89 2-2V4c0-1.11-.89-2-2-2ZM12 12c-1.11 0-2 .9-2 2s1 2 2 2 2-1 2-2-1-2-2-2Z"/></symbol>
+    <symbol id="icon-weather" viewBox="0 0 24 24"><path d="M12 2c-1.11 0-2 .9-2 2s1 2 2 2c1.11 0 2-.9 2-2S13.11 2 12 2ZM12 10c-1.11 0-2 .9-2 2s1 2 2 2c1.11 0 2-.9 2-2S13.11 10 12 10Z"/></symbol>
+    <symbol id="icon-health" viewBox="0 0 24 24"><path d="M12 2c-1.66 0-3 1.34-3 3v2c0 1.66 1.34 3 3 3s3-1.34 3-3V5c0-1.66-1.34-3-3-3ZM12 12c-1.11 0-2 .9-2 2s1 2 2 2 2-1 2-2-1-2-2-2Z"/></symbol>
+    <symbol id="icon-other" viewBox="0 0 24 24"><circle cx="12" cy="10" r="2"/><path d="M12 2c-2.21 0-4 1.79-4 4h8c0-2.21-1.79-4-4-4Z"/></symbol>
+  </svg>
   <header id="topbar">
     <div class="topbar-left">
-      <span class="brand-emoji">🛰️</span>
+      <span class="brand-sprite"><svg><use xlink:href="#icon-sentinel"/></svg></span>
       <span class="brand-wordmark">SENTINEL GRID</span>
       <span class="brand-version">v0.1</span>
     </div>
@@ -25,9 +37,9 @@
   <main id="main">
     <section id="login-view" class="view hidden">
       <div class="login-card">
-        <div class="login-emoji">🛰️</div>
-        <h1 class="login-title">Sentinel Grid</h1>
-        <p class="login-tagline">Real-time local intelligence</p>
+        <div class="login-brand">Sentinel Grid</div>
+        <h1 class="login-title">Real-time local intelligence</h1>
+        <p class="login-tagline">Intelligence, surveillance, and reconnaissance</p>
         <form id="login-form" novalidate>
           <div class="form-field">
             <label for="login-email">EMAIL</label>
@@ -47,7 +59,7 @@
       <div class="list-main">
         <div class="list-header">
           <h2 class="list-title">Active Events</h2>
-          <button id="refresh-btn" class="ghost-btn">⟳ Refresh</button>
+          <button id="refresh-btn" class="ghost-btn">Refresh</button>
         </div>
         <div id="stats-strip" class="stats-strip"></div>
         <div class="search-row">
@@ -58,7 +70,6 @@
       </div>
     </section>
     <section id="detail-view" class="view hidden">
-      <button id="back-btn" class="ghost-btn">← Back to events</button>
       <div id="event-detail" class="event-detail"></div>
     </section>
   </main>
@@ -67,3 +78,5 @@
   <script src="/app.js"></script>
 </body>
 </html>
+
+

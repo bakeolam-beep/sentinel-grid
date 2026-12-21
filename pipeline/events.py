@@ -492,6 +492,7 @@ def list_events(conn, *, state: str = "active",
             brief = {}
         if not isinstance(brief, dict):
             brief = {}
+        d["brief"] = brief
         d["place"] = brief.get("place")
         d["signal_count"] = brief.get("signal_count", 0)
         d["origin_count"] = brief.get("origin_count", 0)
