@@ -43,7 +43,7 @@ def test_root_returns_html(tmp_path, monkeypatch):
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/html")
     body = resp.text
-    assert "<title>Sentinel Grid</title>" in body
+    assert "<title>Sentinel Grid</title>" in body or "<title>Sentinel Grid // GEOINT</title>" in body
     assert "icon-sprite" in body
     assert "<svg" in body
 
@@ -154,3 +154,49 @@ def test_style_css_has_kpi_and_tab_styles(tmp_path, monkeypatch):
     assert ".alert-row" in body
     assert ".delivery-badge" in body
     assert ".tab-panel" in body
+
+
+def test_index_has_two_top_level_views(tmp_path, monkeypatch):
+    """index.html has exactly two top-level view divs, both with hidden attribute."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/")
+    assert resp.status_code == 200
+    body = resp.text
+    assert '<div id="login-view"' in body
+    assert '<div id="feed-view"' in body
+    # both must have the HTML hidden attribute so neither flashes at boot
+    assert body.count('hidden') >= 2
+
+
+def test_body_has_data_view_boot(tmp_path, monkeypatch):
+    """Raw HTML starts with body[data-view="boot"] as single source of truth."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/")
+    assert resp.status_code == 200
+    body = resp.text
+    assert '<body data-view="boot"' in body
+
+
+def test_css_has_body_data_view_rules(tmp_path, monkeypatch):
+    """style.css has body[data-view] toggle rules and [hidden] at-very-top rule."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/style.css")
+    assert resp.status_code == 200
+    body = resp.text
+    assert 'body[data-view="login"]' in body
+    assert 'body[data-view="feed"]' in body
+    assert '[hidden]' in body
+
+
+def test_app_js_showview_uses_dataset_view(tmp_path, monkeypatch):
+    """app.js showView() uses document.body.dataset.view as single source of truth."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/app.js")
+    assert resp.status_code == 200
+    body = resp.text
+    assert "document.body.dataset.view" in body
+

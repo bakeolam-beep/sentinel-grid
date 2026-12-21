@@ -1,131 +1,130 @@
 ﻿<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Sentinel Grid</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Sentinel Grid // GEOINT</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cpath d='M50 5 L95 27 L95 73 L50 95 L5 73 L5 27 Z' fill='none' stroke='%2300f0ff' stroke-width='4'/%3E%3Ccircle cx='50' cy='50' r='18' fill='none' stroke='%2300f0ff' stroke-width='4'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/style.css">
   <link href="https://unpkg.com/maplibre-gl@5.0.0/dist/maplibre-gl.css" rel="stylesheet">
 </head>
-<body>
-<svg class="icon-sprite" style="position:absolute;width:0;height:0;overflow:hidden;">
-  <symbol id="icon-check" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></symbol>
-  <symbol id="icon-x" viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></symbol>
-  <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12,7 12,12 15.5,14"/></symbol>
-</svg>
-
-<!-- ============ LOGIN VIEW ============ -->
-<section id="login-view" class="view">
-  <canvas id="bg-canvas"></canvas>
-  <div class="login-panel">
-    <svg class="aperture-logo" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="1.5">
-      <path d="M32 6 L56 19 L56 45 L32 58 L8 45 L8 19 Z"/>
-      <path d="M32 14 L48 22 L48 42 L32 50 L16 42 L16 22 Z" opacity="0.4"/>
-      <circle cx="32" cy="32" r="10"/>
-      <path d="M32 22 L32 14 M32 42 L32 50 M22 32 L14 32 M42 32 L50 32"/>
-    </svg>
-    <h1 class="login-title">SENTINEL GRID</h1>
-    <p class="login-subtitle">GEOSPATIAL EVENT INTELLIGENCE</p>
-    <p class="login-status">UPLINK: LOCAL &middot; PROTOCOL: ARGON2ID + HTTPONLY &middot; SESSION: 24H</p>
-    <form id="login-form" novalidate>
-      <div class="form-field">
-        <label for="login-email">OPERATOR EMAIL</label>
-        <input type="email" id="login-email" name="email" autocomplete="username" required>
-      </div>
-      <div class="form-field">
-        <label for="login-password">PASSPHRASE</label>
-        <input type="password" id="login-password" name="password" autocomplete="current-password" required>
-      </div>
-      <div id="login-error" class="login-error" aria-live="polite"></div>
-      <button type="submit" id="login-submit" class="login-submit">AUTHENTICATE</button>
-    </form>
-  </div>
-</section>
-
-<!-- ============ FEED VIEW — TACTICAL C2 HUD ============ -->
-<section id="feed-view" class="view hidden">
-  <div id="map"></div>
-  <div class="hud-overlay"></div>
-
-  <!-- top HUD bar -->
-  <div class="hud-panel hud-topbar">
-    <div class="brand">
-      <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-        <path d="M12 2 L21 7 L21 17 L12 22 L3 17 L3 7 Z"/>
-        <circle cx="12" cy="12" r="4"/>
+<body data-view="boot">
+  <!-- ONLY TWO direct children of body: #login-view and #feed-view -->
+  <!-- Both start with the HTML hidden attribute so neither can flash -->
+  <div id="login-view" hidden>
+    <canvas id="bg-canvas"></canvas>
+    <div class="login-panel">
+      <svg class="aperture-logo" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="1.5">
+        <path d="M32 6 L56 19 L56 45 L32 58 L8 45 L8 19 Z"/>
+        <path d="M32 14 L48 22 L48 42 L32 50 L16 42 L16 22 Z" opacity="0.4"/>
+        <circle cx="32" cy="32" r="10"/>
+        <path d="M32 22 L32 14 M32 42 L32 50 M22 32 L14 32 M42 32 L50 32"/>
       </svg>
-      <span class="brand-name">SENTINEL // GEOINT</span>
-      <span class="brand-version">v0.1</span>
-    </div>
-    <div class="topbar-center">
-      <span id="sse-status" class="live-pill offline">
-        <span class="live-dot"></span><span class="live-label">SSE OFFLINE</span>
-      </span>
-    </div>
-    <div class="topbar-right">
-      <span id="utc-clock" class="mono">--:--:--Z</span>
-      <span id="role-badge" class="role-badge" data-role="">&mdash;</span>
-      <span id="user-email" class="mono">&mdash;</span>
-      <button id="logout-btn" class="btn-ghost">LOGOUT</button>
-    </div>
-  </div>
-
-  <!-- left feed panel with tabs -->
-  <div class="hud-panel hud-feed" id="hud-feed">
-    <div class="tab-bar" role="tablist">
-      <button class="tab active" data-tab="alerts" role="tab">
-        ALERTS <span class="tab-count" id="count-alerts">0</span>
-      </button>
-      <button class="tab" data-tab="review" role="tab">
-        REVIEW <span class="tab-count" id="count-review">0</span>
-      </button>
-      <button class="tab" data-tab="background" role="tab">
-        BACKGROUND <span class="tab-count" id="count-background">0</span>
-      </button>
-    </div>
-    <div id="tab-alerts" class="tab-panel"></div>
-    <div id="tab-review" class="tab-panel hidden"></div>
-    <div id="tab-background" class="tab-panel hidden"></div>
-  </div>
-
-  <!-- right dossier panel -->
-  <div class="hud-panel hud-dossier" id="hud-dossier">
-    <div class="dossier-empty">
-      <div class="section-label">TARGET INTEL DOSSIER</div>
-      <div class="dossier-empty-title">TARGET NOT ACQUIRED</div>
-      <div class="dossier-empty-sub">Select an event from the feed to load its dossier.</div>
+      <h1 class="login-title">SENTINEL GRID</h1>
+      <p class="login-subtitle">GEOSPATIAL EVENT INTELLIGENCE</p>
+      <p class="login-status">UPLINK: LOCAL &middot; PROTOCOL: ARGON2ID + HTTPONLY &middot; SESSION: 24H</p>
+      <form id="login-form" novalidate>
+        <div class="form-field">
+          <label for="login-email">OPERATOR EMAIL</label>
+          <input type="email" id="login-email" name="email" autocomplete="username" required>
+        </div>
+        <div class="form-field">
+          <label for="login-password">PASSPHRASE</label>
+          <input type="password" id="login-password" name="password" autocomplete="current-password" required>
+        </div>
+        <div id="login-error" class="login-error" aria-live="polite"></div>
+        <button type="submit" id="login-submit" class="login-submit">AUTHENTICATE</button>
+      </form>
     </div>
   </div>
 
-  <!-- bottom status bar -->
-  <div class="hud-panel hud-bottom" id="hud-bottom">
-    <div class="kpi-strip">
-      <span><b id="kpi-alerts-24h">&mdash;</b> ALERTS 24H</span>
-      <span><b id="kpi-tg-sent">&mdash;</b> TELEGRAM SENT</span>
-      <span><b id="kpi-tg-failed">&mdash;</b> TELEGRAM FAILED</span>
-      <span><b id="kpi-review">&mdash;</b> REVIEW PENDING</span>
-      <span><b id="kpi-zones">&mdash;</b> ZONES ACTIVE</span>
+  <div id="feed-view" hidden>
+    <div id="map"></div>
+    <div class="hud-overlay"></div>
+
+    <!-- top HUD bar -->
+    <div class="hud-panel hud-topbar">
+      <div class="brand">
+        <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+          <path d="M12 2 L21 7 L21 17 L12 22 L3 17 L3 7 Z"/>
+          <circle cx="12" cy="12" r="4"/>
+        </svg>
+        <span class="brand-name">SENTINEL // GEOINT</span>
+        <span class="brand-version">v0.1</span>
+      </div>
+      <div class="topbar-center">
+        <span id="sse-status" class="live-pill offline">
+          <span class="live-dot"></span><span class="live-label">SSE OFFLINE</span>
+        </span>
+      </div>
+      <div class="topbar-right">
+        <span id="utc-clock" class="mono">--:--:--Z</span>
+        <span id="role-badge" class="role-badge" data-role="">&mdash;</span>
+        <span id="user-email" class="mono">&mdash;</span>
+        <button id="logout-btn" class="btn-ghost">LOGOUT</button>
+      </div>
     </div>
-    <div class="sys-status">
-      <span>SYS: <b>NOMINAL</b></span>
-      <span>EVENTS: <b id="node-count">0</b></span>
+
+    <!-- left feed panel with tabs -->
+    <div class="hud-panel hud-feed" id="hud-feed">
+      <div class="tab-bar" role="tablist">
+        <button class="tab active" data-tab="alerts" role="tab">
+          ALERTS <span class="tab-count" id="count-alerts">0</span>
+        </button>
+        <button class="tab" data-tab="review" role="tab">
+          REVIEW <span class="tab-count" id="count-review">0</span>
+        </button>
+        <button class="tab" data-tab="background" role="tab">
+          BACKGROUND <span class="tab-count" id="count-background">0</span>
+        </button>
+      </div>
+      <div id="tab-alerts" class="tab-panel"></div>
+      <div id="tab-review" class="tab-panel hidden"></div>
+      <div id="tab-background" class="tab-panel hidden"></div>
+    </div>
+
+    <!-- right dossier panel -->
+    <div class="hud-panel hud-dossier" id="hud-dossier">
+      <div class="dossier-empty">
+        <div class="section-label">TARGET INTEL DOSSIER</div>
+        <div class="dossier-empty-title">TARGET NOT ACQUIRED</div>
+        <div class="dossier-empty-sub">Select an event from the feed to load its dossier.</div>
+      </div>
+    </div>
+
+    <!-- bottom status bar -->
+    <div class="hud-panel hud-bottom" id="hud-bottom">
+      <div class="kpi-strip">
+        <span><b id="kpi-alerts-24h">&mdash;</b> ALERTS 24H</span>
+        <span><b id="kpi-tg-sent">&mdash;</b> TELEGRAM SENT</span>
+        <span><b id="kpi-tg-failed">&mdash;</b> TELEGRAM FAILED</span>
+        <span><b id="kpi-review">&mdash;</b> REVIEW PENDING</span>
+        <span><b id="kpi-zones">&mdash;</b> ZONES ACTIVE</span>
+      </div>
+      <div class="sys-status">
+        <span>SYS: <b>NOMINAL</b></span>
+        <span>EVENTS: <b id="node-count">0</b></span>
+      </div>
+    </div>
+
+    <button id="fit-btn" title="Fit to data">FIT</button>
+    <div id="target-lock" class="hidden">
+      <svg viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="1.5">
+        <circle cx="50" cy="50" r="30"/>
+        <path d="M50 5 L50 25 M50 75 L50 95 M5 50 L25 50 M75 50 L95 50"/>
+        <circle cx="50" cy="50" r="4" fill="currentColor"/>
+      </svg>
     </div>
   </div>
 
-  <button id="fit-btn" title="Fit to data">FIT</button>
-  <div id="target-lock" class="hidden">
-    <svg viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="1.5">
-      <circle cx="50" cy="50" r="30"/>
-      <path d="M50 5 L50 25 M50 75 L50 95 M5 50 L25 50 M75 50 L95 50"/>
-      <circle cx="50" cy="50" r="4" fill="currentColor"/>
-    </svg>
-  </div>
-</section>
-
-<div id="toast-root" class="toast-root"></div>
-<noscript>Sentinel Grid requires JavaScript.</noscript>
-<script src="https://unpkg.com/maplibre-gl@5.0.0/dist/maplibre-gl.js"></script>
-<script src="/app.js"></script>
+  <div id="toast-root" class="toast-root"></div>
+  <noscript>Sentinel Grid requires JavaScript.</noscript>
+  <svg class="icon-sprite" style="position:absolute;width:0;height:0;overflow:hidden;">
+    <symbol id="icon-check" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></symbol>
+    <symbol id="icon-x" viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></symbol>
+    <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12,7 12,12 15.5,14"/></symbol>
+  </svg>
+  <script src="https://unpkg.com/maplibre-gl@5.0.0/dist/maplibre-gl.js"></script>
+  <script src="/app.js"></script>
 </body>
 </html>

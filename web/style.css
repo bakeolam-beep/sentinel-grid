@@ -1,3 +1,11 @@
+[hidden] { display: none !important; }
+
+/* Single source of truth — body[data-view] toggles everything */
+body[data-view="boot"]  #login-view,
+body[data-view="boot"]  #feed-view   { display: none !important; }
+body[data-view="login"] #feed-view   { display: none !important; }
+body[data-view="feed"]  #login-view  { display: none !important; }
+
 :root {
   --bg-void: #020408;
   --bg-panel: rgba(6, 11, 19, 0.86);
@@ -33,6 +41,32 @@ a { color: inherit; text-decoration: none; }
 button, input, select, textarea { font-family: inherit; font-size: inherit; }
 
 /* ================================================================
+   VIEW CONTAINERS (single source of truth)
+   ================================================================ */
+#login-view {
+  position: fixed; inset: 0; z-index: 2;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--bg-void);
+  overflow: hidden;
+}
+#login-view #bg-canvas {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  z-index: 0; pointer-events: none;
+}
+#login-view .login-panel {
+  position: relative; z-index: 1;
+  max-width: 440px; width: 100%;
+  background: var(--bg-panel-solid);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: 0 0 40px rgba(0, 240, 255, 0.08), inset 0 1px 0 rgba(0,240,255,0.10);
+}
+#feed-view {
+  position: fixed; inset: 0; z-index: 1;
+  overflow: hidden;
+}
+
+/* ================================================================
    CRT SCANLINE OVERLAY
    ================================================================ */
 .hud-overlay {
@@ -51,9 +85,9 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
     content: "";
     position: absolute; inset: 0; pointer-events: none; z-index: 101;
     background: linear-gradient(
+      rgba(0, 0, 0, 0) 50%,
       rgba(0, 240, 255, 0) 50%,
-      rgba(0, 240, 255, 0.015) 50%,
-      rgba(0, 240, 255, 0.015)
+      rgba(0, 240, 255, 0) 50%
     );
     background-size: 100% 4px;
     animation: scanline-flicker 4s steps(1) infinite;
@@ -121,27 +155,8 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
 }
 
 /* ================================================================
-   LOGIN VIEW
+   LOGIN VIEW STYLES
    ================================================================ */
-#login-view {
-  position: relative; width: 100vw; height: 100vh; overflow: hidden;
-  background: var(--bg-void);
-}
-#login-view.hidden #bg-canvas { display: none; }
-
-#bg-canvas {
-  position: absolute; inset: 0; width: 100vw; height: 100vh; z-index: 0; display: block;
-}
-
-.login-panel {
-  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
-  z-index: 20; width: min(420px, 92vw); padding: 40px 32px;
-  background: var(--bg-panel-solid);
-  border: 1px solid var(--border-strong);
-  border-radius: 10px;
-  box-shadow: 0 0 40px rgba(0, 240, 255, 0.08), inset 0 1px 0 rgba(0,240,255,0.10);
-}
-
 .aperture-logo {
   width: 48px; height: 48px; color: var(--cyan);
   filter: drop-shadow(0 0 6px rgba(0,240,255,0.4));
@@ -438,6 +453,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
    MAPLIBRE OVERRIDES
    ================================================================ */
 .maplibregl-ctrl-top-right { right: 424px; top: 66px; }
+
 /* ================================================================
    VIEW TRANSITIONS
    ================================================================ */

@@ -35,7 +35,9 @@ const S = {
   radarFrame: null,
   radarRunning: false,
   radarT: 0,
+  loginInFlight: false,
 };
+let mapInitialized = false;
 
 /* ---------- elements ---------- */
 const $ = (id) => document.getElementById(id);
@@ -71,6 +73,101 @@ function api(path, opts = {}) {
     console.error('API error', path, err.message);
     throw err;
   });
+}
+
+/* ---------- view switching (single source of truth: body.dataset.view) ---------- */
+function showView(which) {
+  document.body.dataset.view = which;
+
+  const lv = $('login-view');
+  const fv = $('feed-view');
+  if (which === 'login') {
+    lv.hidden = false;  lv.style.display = 'flex';
+    fv.hidden = true;    fv.style.display = 'none';
+    startLoginCanvas();
+    startRadar();
+    const emailInput = document.getElementById('login-email');
+    if (emailInput) emailInput.focus();
+    const errEl = $('login-error');
+    if (errEl) errEl.textContent = '';
+    const btn = $('login-submit');
+    if (btn) { btn.disabled = false; btn.textContent = 'AUTHENTICATE'; }
+  } else if (which === 'feed') {
+    fv.hidden = false;  fv.style.display = 'block';
+    lv.hidden = true;    lv.style.display = 'none';
+    stopLoginCanvas();
+    const cv = $('bg-canvas');
+    if (cv) { const ctx = cv.getContext('2d'); if (ctx) ctx.clearRect(0,0,cv.width,cv.height); }
+    if (map) setTimeout(() => map.resize(), 50);
+    if (!mapInitialized) { initMap(); mapInitialized = true; }
+    startSse();
+    loadAll();
+  }
+}
+
+/* ---------- checkAuth / enterFeed ---------- */
+function checkAuth() {
+  api('/v1/auth/me').then((me) => { S.me = me; enterFeed(); }).catch(() => showView('login'));
+}
+
+function enterFeed() {
+  updateTopbarUser();
+  showView('feed');
+}
+
+/* ---------- login form handler ---------- */
+function onLogin(e) {
+  e.preventDefault();
+  if (S.loginInFlight) return;
+  S.loginInFlight = true;
+  const btn = $('login-submit');
+  const email = $('login-email').value;
+  const password = $('login-password').value;
+  const err = $('login-error');
+  err.textContent = '';
+  btn.disabled = true;
+  btn.textContent = 'AUTHENTICATING...';
+  api('/v1/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ email, password }),
+    headers: { 'Content-Type': 'application/json' },
+  }).then((me) => {
+    S.me = me;
+    S.loginInFlight = false;
+    err.textContent = '';
+    btn.textContent = 'AUTHENTICATED';
+    showView('feed');           // HIDES LOGIN, SHOWS FEED synchronously
+    connectSSE();
+    loadAll();
+    setTimeout(() => { btn.disabled = false; btn.textContent = 'AUTHENTICATE'; }, 300);
+  }).catch((er) => {
+    S.loginInFlight = false;
+    btn.disabled = false;
+    btn.textContent = 'AUTHENTICATE';
+    err.textContent = er.message || 'Authentication failed';
+  });
+}
+
+/* ---------- logout ---------- */
+function onLogout() {
+  api('/v1/auth/logout', { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+    .then(() => { resetState(); showView('login'); })
+    .catch(() => { resetState(); showView('login'); });
+}
+
+function resetState() {
+  S.me = null;
+  S.selectedId = null;
+  S.selectedDetail = null;
+  S.alerts = [];
+  S.events = [];
+  S.overview = {};
+  if (S.sse) { S.sse.close(); S.sse = null; }
+  setSsePill(false);
+  setTimeout(() => {
+    const emailInput = document.getElementById('login-email');
+    if (emailInput) emailInput.focus();
+  }, 50);
 }
 
 /* ---------- radar canvas (login background) ---------- */
@@ -124,6 +221,22 @@ function clearRadarCanvas() {
   if (ctx) ctx.clearRect(0, 0, S.radarW || 0, S.radarH || 0);
 }
 
+function stopLoginCanvas() {
+  S.radarRunning = false;
+  if (S.radarFrame) { cancelAnimationFrame(S.radarFrame); S.radarFrame = null; }
+}
+
+function startLoginCanvas() {
+  S.radarRunning = true;
+  S.radarT = 0;
+  S.radarFrame = requestAnimationFrame(function loop(ts) {
+    if (!S.radarRunning) return;
+    if (ts - S.radarT >= 33) { S.radarT = ts; drawRadarFrame(); }
+    S.radarFrame = requestAnimationFrame(loop);
+  });
+}
+
+/* ---------- radar animation ---------- */
 function drawRadarFrame() {
   const ctx = S.radarCtx;
   const w = S.radarW;
@@ -179,170 +292,6 @@ function drawRadarFrame() {
   ctx.stroke();
   ctx.restore();
 }
-
-/* ---------- views ---------- */
-function showView(name) {
-  const login = $('login-view');
-  const feed = $('feed-view');
-  if (name === 'login') {
-    login.classList.remove('hidden');
-    feed.classList.add('hidden');
-    stopRadar();
-    if (S.sse) { S.sse.close(); S.sse = null; }
-    setSsePill(false);
-    const errEl = $('login-error');
-    if (errEl) errEl.textContent = '';
-    const btn = $('login-submit');
-    if (btn) { btn.disabled = false; btn.textContent = 'AUTHENTICATE'; }
-    startRadar();
-  } else {
-    login.classList.add('hidden');
-    feed.classList.remove('hidden');
-    stopRadar();
-    clearRadarCanvas();
-    if (!S.map) initMap();
-    startSse();
-    loadAll();
-  }
-}
-
-function checkAuth() {
-  api('/v1/auth/me').then((me) => { S.me = me; enterFeed(); }).catch(() => showView('login'));
-}
-
-function enterFeed() {
-  updateTopbarUser();
-  showView('feed');
-}
-
-function updateTopbarUser() {
-  const me = S.me;
-  if (!me) return;
-  const email = $('user-email');
-  const role = $('role-badge');
-  if (email) email.textContent = escapeHtml(me.email || '\u2014');
-  if (role) {
-    role.textContent = escapeHtml((me.role || '\u2014').toUpperCase());
-    role.setAttribute('data-role', me.role || '');
-  }
-}
-
-function onLogin(e) {
-  e.preventDefault();
-  if (S.loginInFlight) return;
-  S.loginInFlight = true;
-  const btn = $('login-submit');
-  const email = $('login-email').value;
-  const password = $('login-password').value;
-  const err = $('login-error');
-  err.textContent = '';
-  btn.disabled = true;
-  btn.textContent = 'AUTHENTICATING...';
-  api('/v1/auth/login', {
-    method: 'POST',
-    body: JSON.stringify({ email, password }),
-    headers: { 'Content-Type': 'application/json' },
-  }).then((me) => {
-    S.me = me;
-    S.loginInFlight = false;
-    err.textContent = '';
-    btn.textContent = 'AUTHENTICATED';
-    enterFeed();
-    setTimeout(() => { btn.disabled = false; btn.textContent = 'AUTHENTICATE'; }, 300);
-  }).catch((er) => {
-    S.loginInFlight = false;
-    btn.disabled = false;
-    btn.textContent = 'AUTHENTICATE';
-    err.textContent = er.message || 'Authentication failed';
-  });
-}
-
-function onLogout() {
-  api('/v1/auth/logout', { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
-    .then(() => { resetState(); showView('login'); })
-    .catch(() => { resetState(); showView('login'); });
-}
-
-function resetState() {
-  S.me = null;
-  S.selectedId = null;
-  S.selectedDetail = null;
-  S.alerts = [];
-  S.events = [];
-  S.overview = {};
-  if (S.sse) { S.sse.close(); S.sse = null; }
-  setSsePill(false);
-  setTimeout(() => {
-    const emailInput = document.getElementById('login-email');
-    if (emailInput) emailInput.focus();
-  }, 50);
-}
-
-/* ---------- SSE ---------- */
-function startSse() {
-  if (S.sse) return;
-  try {
-    S.sse = new EventSource('/v1/stream');
-    S.sse.onopen = () => setSsePill(true);
-    S.sse.onerror = () => { setSsePill(false); };
-    S.sse.onmessage = (evt) => {
-      try {
-        const msg = JSON.parse(evt.data);
-        handleSse(msg);
-      } catch (ex) { /* ignore malformed SSE frames */ }
-    };
-  } catch (e) {
-    setSsePill(false);
-  }
-}
-
-function setSsePill(live) {
-  const pill = $('sse-status');
-  if (!pill) return;
-  const dot = pill.querySelector('.live-dot');
-  const label = pill.querySelector('.live-label');
-  if (live) {
-    pill.classList.remove('offline');
-    pill.classList.add('live');
-    if (label) label.textContent = 'SSE LIVE';
-  } else {
-    pill.classList.remove('live');
-    pill.classList.add('offline');
-    if (label) label.textContent = 'SSE OFFLINE';
-  }
-}
-
-function handleSse(msg) {
-  loadAll();
-  if (msg.event_id && msg.event_id === S.selectedId) {
-    api('/v1/events/' + encodeURIComponent(msg.event_id)).then((detail) => {
-      S.selectedDetail = detail;
-      renderDossier(detail);
-    }).catch(() => {});
-  }
-  const cat = escapeHtml((msg.category || msg.category_name || ''));
-  const place = escapeHtml(msg.place || '');
-  showToast('NEW ALERT', cat ? cat + ' \u00b7 ' + place : place);
-}
-
-function showToast(label, sub) {
-  const root = $('toast-root');
-  if (!root) return;
-  const el = document.createElement('div');
-  el.className = 'toast';
-  el.textContent = label + (sub ? ' \u00b7 ' + sub : '');
-  root.appendChild(el);
-  setTimeout(() => el.remove(), 5000);
-}
-
-/* ---------- clock ---------- */
-function updateClock() {
-  const now = new Date();
-  const el = $('utc-clock');
-  if (el) el.textContent = now.toISOString().substr(11, 8) + 'Z';
-}
-setInterval(updateClock, 1000);
-updateClock();
 
 /* ---------- map ---------- */
 function initMap() {
@@ -763,6 +712,7 @@ function submitReview(eventId, action) {
 
 /* ---------- init ---------- */
 document.addEventListener('DOMContentLoaded', () => {
+  document.body.dataset.view = 'boot';
   initRadar();
   $('login-form').addEventListener('submit', onLogin);
   $('logout-btn').addEventListener('click', onLogout);
