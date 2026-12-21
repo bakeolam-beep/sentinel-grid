@@ -1,4 +1,4 @@
-﻿import asyncio
+import asyncio
 import contextlib
 import os
 import sqlite3
@@ -23,6 +23,7 @@ from pipeline import zones
 from pipeline import sse_bus
 from pipeline import outbox
 from pipeline import events
+from pipeline import alerts_api
 from pipeline import sources
 from pipeline.worker import loop, startup_recovery, acquire_worker_lock, release_worker_lock
 from pipeline.process import process_signal
@@ -512,6 +513,30 @@ async def stream_alerts(request: Request,
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+@app.get("/v1/alerts")
+def get_alerts(limit: int = 100,
+              user=Depends(_require_role("viewer", "analyst", "admin"))):
+    if limit < 1 or limit > 500:
+        return JSONResponse(status_code=400,
+            content={"code": "invalid_limit", "message": "limit must be 1..500"})
+    conn = connection.connect(str(db_path()))
+    try:
+        rows = alerts_api.list_alerts(conn, limit=limit)
+    finally:
+        conn.close()
+    return JSONResponse(status_code=200, content={"alerts": rows})
+
+
+@app.get("/v1/overview")
+def get_overview(user=Depends(_require_role("viewer", "analyst", "admin"))):
+    conn = connection.connect(str(db_path()))
+    try:
+        counts = alerts_api.overview_counts(conn)
+    finally:
+        conn.close()
+    return JSONResponse(status_code=200, content=counts)
+
 
 # Mount static web dashboard
 from fastapi.staticfiles import StaticFiles

@@ -1,4 +1,4 @@
-﻿import sqlite3
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from fastapi.testclient import TestClient
@@ -85,3 +85,64 @@ def test_api_routes_still_work_after_static_mount(tmp_path, monkeypatch):
     client2 = _make_client(db_file, monkeypatch)
     resp = client2.get("/v1/events")
     assert resp.status_code == 401
+
+
+def test_index_has_tabs_and_kpi_strip(tmp_path, monkeypatch):
+    """Verify index.html has three tabs and KPI strip."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/")
+    assert resp.status_code == 200
+    body = resp.text
+    assert 'data-tab="alerts"' in body
+    assert 'data-tab="review"' in body
+    assert 'data-tab="background"' in body
+    assert "kpi-strip" in body
+    assert "maplibre-gl" in body
+    assert "bg-canvas" in body
+
+
+def test_app_js_has_three_tab_renderers(tmp_path, monkeypatch):
+    """Verify app.js has three-tab rendering functions."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/app.js")
+    assert resp.status_code == 200
+    body = resp.text
+    assert "renderAlertsTab" in body
+    assert "renderReviewTab" in body
+    assert "renderBackgroundTab" in body
+    assert "loadAll" in body
+    assert "submitReview" in body
+    assert "/v1/alerts" in body
+    assert "/v1/overview" in body
+
+
+def test_app_js_back_button_uses_delegation(tmp_path, monkeypatch):
+    """Verify back button uses delegated listener on #detail-view."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/app.js")
+    assert resp.status_code == 200
+    body = resp.text
+    # index.html has static back button with data-action="back"
+    html = client.get("/").text
+    assert 'data-action="back"' in html
+    # app.js has delegated click listener on detail-view
+    assert "detail-view" in body
+    assert 'data-action' in body
+
+
+def test_style_css_has_kpi_and_tab_styles(tmp_path, monkeypatch):
+    """Verify style.css has KPI strip and tab styles."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/style.css")
+    assert resp.status_code == 200
+    body = resp.text
+    assert ".kpi-strip" in body
+    assert ".kpi" in body
+    assert ".tab-bar" in body
+    assert ".alert-row" in body
+    assert ".delivery-badge" in body
+    assert ".tab-panel" in body
