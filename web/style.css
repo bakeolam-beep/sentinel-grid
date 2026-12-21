@@ -103,7 +103,8 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
 
 .hud-dossier {
   top: 66px; right: 12px; width: 400px; bottom: 52px;
-  overflow-y: auto; padding: 16px;
+  box-sizing: border-box; max-width: calc(100vw - 24px);
+  overflow-y: auto; overflow-x: hidden; padding: 16px;
   display: flex; flex-direction: column;
 }
 
@@ -249,7 +250,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
 .tab-count { margin-left: 6px; font-size: 9px; opacity: 0.6; }
 
 .tab-panel { flex: 1; overflow-y: auto; padding: 8px 10px 24px; }
-.tab-panel.hidden { display: none; }
+.tab-panel.hidden { display: none !important; }
 
 /* ================================================================
    ALERT ROWS
@@ -394,7 +395,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
   color: var(--text-dim); white-space: nowrap; }
 
 #fit-btn {
-  position: absolute; right: 424px; bottom: 44px; z-index: 12;
+  position: absolute; top: 12px; right: 12px; z-index: 20;
   padding: 6px 12px; background: rgba(4,6,10,0.85); border: 1px solid var(--border);
   color: var(--on-surface); font-family: var(--font-mono); font-size: 10px;
   letter-spacing: 0.1em; text-transform: uppercase; cursor: pointer;
@@ -408,6 +409,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
 #toast-root {
   position: fixed; top: 66px; right: 424px; z-index: 15; display: flex;
   flex-direction: column; gap: 6px; pointer-events: none;
+  max-width: calc(100vw - 24px);
 }
 
 .toast {
@@ -426,7 +428,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
   z-index: 40; width: 90px; height: 90px; color: var(--cyan);
   animation: lock-pulse 2s ease-in-out infinite;
 }
-#target-lock.hidden { display: none; }
+#target-lock.hidden { display: none !important; }
 @keyframes lock-pulse {
   0%, 100% { opacity: 0.6; transform: translate(-50%, -50%) scale(1); }
   50% { opacity: 1; transform: translate(-50%, -50%) scale(1.15); }
@@ -436,3 +438,27 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
    MAPLIBRE OVERRIDES
    ================================================================ */
 .maplibregl-ctrl-top-right { right: 424px; top: 66px; }
+/* ================================================================
+   VIEW TRANSITIONS
+   ================================================================ */
+@keyframes view-fade-in {
+  0%   { opacity: 0; }
+  100% { opacity: 1; }
+}
+.view:not(.hidden) {
+  animation: view-fade-in 250ms ease-out;
+}
+
+/* Dossier children: constrain width, break long monospace strings */
+.hud-dossier > * { box-sizing: border-box; max-width: 100%; }
+.hud-dossier .dossier-empty { box-sizing: border-box; max-width: 100%; }
+.hud-dossier .section-label,
+.hud-dossier .dossier-empty-title,
+.hud-dossier .dossier-empty-sub { box-sizing: border-box; max-width: 100%; }
+.hud-dossier .mono,
+.hud-dossier [class*="meta"],
+.hud-dossier [class*="h3"],
+.hud-dossier [class*="uuid"],
+.hud-dossier [class*="coord"] {
+  word-break: break-word; overflow-wrap: anywhere;
+}

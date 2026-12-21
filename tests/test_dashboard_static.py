@@ -118,19 +118,27 @@ def test_app_js_has_three_tab_renderers(tmp_path, monkeypatch):
     assert "/v1/overview" in body
 
 
-def test_app_js_back_button_uses_delegation(tmp_path, monkeypatch):
-    """Verify back button uses delegated listener on #detail-view."""
+def test_index_no_back_to_events_button(tmp_path, monkeypatch):
+    """Back button removed: tactical C2 HUD has no separate detail page."""
     db_file = _fresh_db(tmp_path)
     client = _make_client(db_file, monkeypatch)
-    resp = client.get("/app.js")
+    resp = client.get("/")
     assert resp.status_code == 200
     body = resp.text
-    # index.html has static back button with data-action="back"
-    html = client.get("/").text
-    assert 'data-action="back"' in html
-    # app.js has delegated click listener on detail-view
-    assert "detail-view" in body
-    assert 'data-action' in body
+    assert "Back to events" not in body
+    assert "data-action" not in body
+
+
+def test_hidden_class_has_important(tmp_path, monkeypatch):
+    """.hidden must have !important so no rule can override it."""
+    import re
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/style.css")
+    assert resp.status_code == 200
+    body = resp.text
+    assert re.search(r"\.hidden\s*\{[^}]*!important", body), \
+        ".hidden rule must contain !important"
 
 
 def test_style_css_has_kpi_and_tab_styles(tmp_path, monkeypatch):

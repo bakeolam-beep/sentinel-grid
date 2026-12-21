@@ -249,3 +249,44 @@ def test_review_pending_band(tmp_path, monkeypatch):
     assert resp.status_code == 200
     data = resp.json()
     assert data["review_pending"] == 1
+
+def test_overview_review_pending_counts_distinct_events(tmp_path, monkeypatch):
+    """review_pending must count distinct events (event_index), not version rows."""
+    from pipeline.alerts_api import overview_counts
+
+    db_file = tmp_path / "overview_distinct.db"
+    _setup_db(db_file)
+    conn = _connect(db_file)
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    # Create 3 events in event_index (state=active) with confidence 0.50, 0.55, 0.60
+    # Each of the first two gets an extra version row in `events` to simulate versions.
+    for conf in [0.50, 0.55, 0.60]:
+        eid = str(uuid.uuid4())
+        conn.execute(
+            "INSERT INTO events (event_id, version, tenant_id, category, severity, "
+            "confidence, h3_r8, h3_r7, location_precision, brief, state, "
+            "first_seen_at, last_updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (eid, 1, "local", "fire", "high", conf,
+             "88589c9847fffff", "87589c984ffffff", "exact",
+             json.dumps({"headline": "h"}), "active", now, now))
+        if conf == 0.50:
+            # extra version for first event (2 version rows total for event 1)
+            conn.execute(
+                "INSERT INTO events (event_id, version, tenant_id, category, severity, "
+                "confidence, h3_r8, h3_r7, location_precision, brief, state, "
+                "first_seen_at, last_updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (eid, 2, "local", "fire", "high", conf,
+                 "88589c9847fffff", "87589c984ffffff", "exact",
+                 json.dumps({"headline": "h"}), "active", now, now))
+        conn.execute(
+            "INSERT INTO event_index (event_id, current_version, tenant_id, category, "
+            "severity, confidence, h3_r7, state, first_seen_at, last_updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (eid, 1, "local", "fire", "high", conf, "87589c984ffffff",
+             "active", now, now))
+
+    conn.commit()
+    counts = overview_counts(conn)
+    assert counts["review_pending"] == 3, counts["review_pending"]
+    conn.close()

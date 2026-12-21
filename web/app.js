@@ -190,6 +190,11 @@ function showView(name) {
     stopRadar();
     if (S.sse) { S.sse.close(); S.sse = null; }
     setSsePill(false);
+    const errEl = $('login-error');
+    if (errEl) errEl.textContent = '';
+    const btn = $('login-submit');
+    if (btn) { btn.disabled = false; btn.textContent = 'AUTHENTICATE'; }
+    startRadar();
   } else {
     login.classList.add('hidden');
     feed.classList.remove('hidden');
@@ -224,27 +229,53 @@ function updateTopbarUser() {
 
 function onLogin(e) {
   e.preventDefault();
+  if (S.loginInFlight) return;
+  S.loginInFlight = true;
+  const btn = $('login-submit');
   const email = $('login-email').value;
   const password = $('login-password').value;
   const err = $('login-error');
   err.textContent = '';
+  btn.disabled = true;
+  btn.textContent = 'AUTHENTICATING...';
   api('/v1/auth/login', {
     method: 'POST',
     body: JSON.stringify({ email, password }),
     headers: { 'Content-Type': 'application/json' },
   }).then((me) => {
     S.me = me;
+    S.loginInFlight = false;
     err.textContent = '';
+    btn.textContent = 'AUTHENTICATED';
     enterFeed();
+    setTimeout(() => { btn.disabled = false; btn.textContent = 'AUTHENTICATE'; }, 300);
   }).catch((er) => {
+    S.loginInFlight = false;
+    btn.disabled = false;
+    btn.textContent = 'AUTHENTICATE';
     err.textContent = er.message || 'Authentication failed';
   });
 }
 
 function onLogout() {
   api('/v1/auth/logout', { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
-    .then(() => { S.me = null; S.selectedId = null; S.selectedDetail = null; showView('login'); })
-    .catch(() => showView('login'));
+    .then(() => { resetState(); showView('login'); })
+    .catch(() => { resetState(); showView('login'); });
+}
+
+function resetState() {
+  S.me = null;
+  S.selectedId = null;
+  S.selectedDetail = null;
+  S.alerts = [];
+  S.events = [];
+  S.overview = {};
+  if (S.sse) { S.sse.close(); S.sse = null; }
+  setSsePill(false);
+  setTimeout(() => {
+    const emailInput = document.getElementById('login-email');
+    if (emailInput) emailInput.focus();
+  }, 50);
 }
 
 /* ---------- SSE ---------- */
@@ -702,7 +733,7 @@ function loadAll() {
   Promise.all([
     api('/v1/alerts?limit=100'),
     api('/v1/overview'),
-    api('/v1/events?state=all&limit=200'),
+    api('/v1/events?state=active&limit=200'),
   ]).then((results) => {
     S.alerts = results[0].alerts || [];
     S.overview = results[1] || {};
@@ -748,15 +779,6 @@ document.addEventListener('DOMContentLoaded', () => {
         e.stopPropagation();
         return;
       }
-    }
-    const backBtn = e.target.closest('[data-action="back"]');
-    if (backBtn) {
-      const detail = document.getElementById('detail-view');
-      if (detail) detail.classList.add('hidden');
-      $('feed-view').classList.remove('hidden');
-      deselectEvent();
-      e.stopPropagation();
-      return;
     }
   });
   checkAuth();
