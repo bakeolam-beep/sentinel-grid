@@ -13,6 +13,7 @@
   <!-- Both start with the HTML hidden attribute so neither can flash -->
   <div id="login-view" hidden>
     <canvas id="bg-canvas"></canvas>
+    <div class="hud-overlay"></div>
     <div class="login-panel">
       <svg class="aperture-logo" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="1.5">
         <path d="M32 6 L56 19 L56 45 L32 58 L8 45 L8 19 Z"/>
@@ -44,7 +45,7 @@
       <div id="map"></div>
       <button id="fit-btn" title="Fit to data">FIT</button>
     </div>
-    <div class="hud-overlay"></div>
+    <div class="hud-panel hud-overlay"></div>
 
     <!-- top HUD bar -->
     <div class="hud-panel hud-topbar">

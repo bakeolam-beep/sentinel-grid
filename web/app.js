@@ -587,8 +587,16 @@ function selectEvent(eventId) {
   const row = document.querySelector('.alert-row[data-event-id="' + eventId + '"], .review-row[data-event-id="' + eventId + '"], .bg-row[data-event-id="' + eventId + '"]');
   if (row) row.classList.add('selected');
   // Find matching alert from /v1/alerts for dossier TTD/CHANNELS
-  const matchingAlert = (S.alerts || []).find((a) => a.event_id === eventId);
-  S.selectedAlert = matchingAlert || null;
+  let matchingAlert = (S.alerts || []).find((a) => a.event_id === eventId);
+  if (!matchingAlert) {
+    api('/v1/alerts?limit=500').then((data) => {
+      matchingAlert = (data.alerts || []).find((a) => a.event_id === eventId);
+      S.selectedAlert = matchingAlert || null;
+      if (S.selectedDetail) renderDossier(S.selectedDetail);
+    }).catch(() => { S.selectedAlert = null; });
+  } else {
+    S.selectedAlert = matchingAlert;
+  }
   updateBlastRings(eventId);
   api('/v1/events/' + encodeURIComponent(eventId)).then((detail) => {
     S.selectedDetail = detail;
@@ -635,7 +643,7 @@ let html = '<div class="section-label">TARGET INTEL DOSSIER</div>';
   html += '</div>';
   html += '<div class="dossier-h3">' + escapeHtml(ev.h3_r7 || '\u2014') + '</div>';
   html += '</div>';
-  html += '<div class="dossier-badges"><span class="cat-tag">' + escapeHtml((ev.category || 'other').toUpperCase()) + '</span><span class="sev-badge">' + escapeHtml(sev.toUpperCase()) + '</span><span>V' + (ev.version || 1) + '</span></div>';
+  html += '<div class="dossier-badges"><span class="cat-tag">' + escapeHtml((ev.category || 'other').toUpperCase()) + '</span><span class="sev-badge"><span class="sev-dot">\u25cf</span>' + escapeHtml(sev.toUpperCase()) + '</span><span class="ver-tag">V' + (ev.version || 1) + '</span></div>';
 
   // confidence gauge
   html += '<div class="section-label">CONFIDENCE GAUGE</div>';

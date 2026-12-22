@@ -55,15 +55,15 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
   z-index: 0; pointer-events: none;
 }
 #login-view .login-panel {
-  position: relative; z-index: 2;
+  position: relative; z-index: 3;
   max-width: 460px; width: 100%;
   margin: 0 24px;
   padding: 40px 36px;
-  background: rgba(6, 13, 22, 0.88);
+  background: rgba(6, 13, 22, 0.90);
   border: 1px solid rgba(0, 240, 255, 0.28);
-  border-radius: 10px;
+  border-radius: 8px;
   backdrop-filter: blur(20px);
-  box-shadow: 0 0 0 1px rgba(0,240,255,0.08), 0 24px 64px rgba(0,0,0,0.75);
+  box-shadow: 0 0 0 1px rgba(0, 240, 255, 0.08), 0 24px 64px rgba(0,0,0,0.75);
   box-sizing: border-box;
 }
 
@@ -99,7 +99,7 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
   display: block; margin-bottom: 6px; margin-top: 16px;
   font-family: var(--font-mono); font-size: 10px;
   letter-spacing: 0.14em; text-transform: uppercase;
-  color: var(--text-muted);
+  color: #6b9bb5;
 }
 
 .login-panel .form-field label {
@@ -230,9 +230,9 @@ input:-webkit-autofill:focus {
 .hud-topbar {
   top: 12px; left: 12px; right: 12px; height: 44px;
   display: flex; align-items: center; justify-content: space-between;
-  padding: 0 20px;
+  padding: 0 18px;
   overflow: visible;
-  gap: 10px;
+  gap: 14px;
   z-index: 30;
 }
 
@@ -509,6 +509,17 @@ input:-webkit-autofill:focus {
   color: var(--crimson);
 }
 
+.sev-dot {
+  color: var(--crimson); margin-right: 1px; vertical-align: middle;
+}
+
+.ver-tag {
+  font-size: 9px; font-weight: 700; letter-spacing: 0.1em;
+  text-transform: uppercase; padding: 2px 6px; border-radius: 3px;
+  background: rgba(255,193,7,0.08); border: 1px solid rgba(255,193,7,0.35);
+  color: var(--amber); margin-left: 4px;
+}
+
 .confidence-gauge {
   width: 110px; height: 110px; margin: 12px 0;
 }
@@ -560,7 +571,7 @@ input:-webkit-autofill:focus {
   color: var(--text-dim); white-space: nowrap; }
 
 #fit-btn {
-  position: absolute; bottom: 14px; right: 14px; z-index: 20;
+  position: absolute; bottom: 16px; right: 16px; z-index: 20;
   padding: 6px 12px; background: rgba(4,6,10,0.85); border: 1px solid var(--border);
   color: var(--on-surface); font-family: var(--font-mono); font-size: 10px;
   letter-spacing: 0.1em; text-transform: uppercase; cursor: pointer;
