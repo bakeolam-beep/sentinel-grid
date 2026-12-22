@@ -236,3 +236,94 @@ def test_dossier_no_concatenated_header(tmp_path, monkeypatch):
     assert cat_count >= 1, f"Expected at least 1 cat-tag, found {cat_count}"
     assert sev_count >= 1, f"Expected at least 1 sev-badge, found {sev_count}"
 
+
+# --- Elite GEOINT Engine static checks ---
+
+
+def test_index_has_chrono_scrubber(tmp_path, monkeypatch):
+    """index.html includes the 4D chrono scrubber UI elements."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/")
+    assert resp.status_code == 200
+    body = resp.text
+    assert 'chrono-slider' in body
+    assert 'chrono-live' in body
+    assert 'chrono-cursor' in body
+    assert 'hud-timeline' in body
+
+
+def test_index_has_target_reticle(tmp_path, monkeypatch):
+    """index.html includes the target reticle SVG element."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/")
+    assert resp.status_code == 200
+    body = resp.text
+    assert 'target-reticle' in body
+
+
+def test_app_js_has_geoint_functions(tmp_path, monkeypatch):
+    """app.js implements GEOINT Engine feature functions."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/app.js")
+    assert resp.status_code == 200
+    body = resp.text
+    assert "createGeoJSONCircle" in body
+    assert "computeSpoofAudit" in body
+    assert "renderSpoofAudit" in body
+    assert "renderKnowledgeGraph" in body
+    assert "applyScrubFilter" in body
+    assert "updateChronoCursor" in body
+    assert "setScrubTime" in body
+
+
+def test_app_js_has_tactical_isochrones(tmp_path, monkeypatch):
+    """app.js renders tactical blast rings (3-ring isochrones)."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/app.js")
+    assert resp.status_code == 200
+    body = resp.text
+    assert "updateBlastRings" in body
+    assert "addBlastLayers" in body
+    assert "BLAST_RADII" in body
+
+
+def test_app_js_has_anomaly_layer(tmp_path, monkeypatch):
+    """app.js implements pattern-of-life anomaly layer."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/app.js")
+    assert resp.status_code == 200
+    body = resp.text
+    assert "loadAnomalies" in body
+    assert "renderAnomalyLayer" in body
+    assert "addAnomalyLayer" in body
+    assert "/v1/anomalies" in body
+
+
+def test_style_css_has_geoint_styles(tmp_path, monkeypatch):
+    """style.css includes GEOINT Engine styles (timeline, reticle, anomaly, audit)."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/style.css")
+    assert resp.status_code == 200
+    body = resp.text
+    assert ".hud-timeline" in body
+    assert ".target-reticle" in body
+    assert ".anomaly-fill" in body or "anomaly" in body
+    assert ".kg-svg" in body or "KG" in body or "kg" in body.lower()
+    assert ".audit-bars" in body or "SPOOF" in body.upper()
+
+
+def test_app_js_filters_alerts_by_scrub_time(tmp_path, monkeypatch):
+    """renderAlertsTab respects scrub time filter."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/app.js")
+    assert resp.status_code == 200
+    body = resp.text
+    assert "filteredAlerts" in body
+

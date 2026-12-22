@@ -26,6 +26,7 @@ from pipeline import outbox
 from pipeline import events
 from pipeline import alerts_api
 from pipeline import sources
+from pipeline import anomalies
 from pipeline.worker import loop, startup_recovery, acquire_worker_lock, release_worker_lock
 from pipeline.process import process_signal
 from app.error_handlers import request_validation_exception_handler, sentinel_http_exception_handler, SentinelHTTPException
@@ -537,6 +538,16 @@ def get_overview(user=Depends(_require_role("viewer", "analyst", "admin"))):
     finally:
         conn.close()
     return JSONResponse(status_code=200, content=counts)
+
+
+@app.get("/v1/anomalies")
+def get_anomalies(user=Depends(_require_role("viewer", "analyst", "admin"))):
+    conn = connection.connect(str(db_path()))
+    try:
+        result = anomalies.detect_anomalies(conn)
+    finally:
+        conn.close()
+    return JSONResponse(status_code=200, content={"anomalies": result})
 
 
 @app.post("/v1/telegram/test")

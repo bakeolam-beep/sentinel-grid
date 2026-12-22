@@ -561,6 +561,44 @@ input:-webkit-autofill:focus {
 /* ================================================================
    BOTTOM STATUS / KPI
    ================================================================ */
+.hud-bottom {
+  bottom: 12px; left: 12px; right: 12px; height: 32px;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 0 16px; font-size: 10px; letter-spacing: 0.08em;
+}
+
+/* Chrono scrubber (4D temporal playback) */
+.hud-timeline {
+  display: flex; align-items: center; gap: 10px;
+  font-family: var(--font-mono); font-size: 9px;
+  color: var(--text-dim); white-space: nowrap;
+}
+.hud-timeline .t-label { letter-spacing: 0.14em; text-transform: uppercase; color: var(--cyan); }
+.hud-timeline #chrono-slider { width: 140px; accent-color: var(--cyan); }
+.hud-timeline #chrono-live { padding: 2px 8px; font-size: 9px; }
+
+#chrono-cursor { color: var(--amber); min-width: 110px; }
+
+.target-reticle { position: fixed; top: 0; left: 0; width: 24px; height: 24px;
+  z-index: 45; pointer-events: none; color: var(--cyan); display: none; }
+.target-reticle .r { stroke: var(--cyan); stroke-width: 1.5; fill: none; }
+
+/* Spoof audit bars (dossier) */
+.audit-bars { display: flex; flex-direction: column; gap: 4px; font-family: var(--font-mono); font-size: 8px; color: var(--text-dim); margin-top: 4px; }
+.audit-bar { display: flex; align-items: center; gap: 6px; }
+.audit-label { width: 56px; }
+.audit-track { flex: 1; height: 4px; background: rgba(255,255,255,0.06); border-radius: 2px; overflow: hidden; }
+.audit-fill { height: 100%; border-radius: 2px; transition: width var(--t-base) ease-out; }
+.audit-badge { width: 100%; text-align: right; font-weight: 700; text-transform: uppercase; }
+
+/* Knowledge graph (dossier) */
+.kg-wrap { width: 400px; height: 320px; background: rgba(2,8,14,0.4); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; margin-top: 4px; }
+.kg-svg { width: 100%; height: 100%; display: block; }
+
+/* Anomaly layer (map) */
+.anomaly-fill { fill: rgba(255,170,0,0.1); fill-opacity: 1; }
+.anomaly-line { stroke: var(--amber); stroke-width: 1.5; stroke-dasharray: 3px 3px; }
+
 .kpi-strip { display: flex; gap: 22px; font-size: 10px; color: var(--text-dim); }
 .kpi-strip b { color: var(--cyan); font-size: 12px; }
 .kpi { display: inline-flex; align-items: baseline; gap: 4px; }

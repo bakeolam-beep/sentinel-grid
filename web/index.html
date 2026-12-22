@@ -41,6 +41,7 @@
   </div>
 
   <div id="feed-view" hidden>
+    <svg id="target-reticle" class="target-reticle" style="display:none;"></svg>
     <div id="map-container">
       <div id="map"></div>
       <button id="fit-btn" title="Fit to data">FIT</button>
@@ -99,11 +100,18 @@
 
     <!-- bottom status bar -->
     <div class="hud-panel hud-bottom" id="hud-bottom">
+      <div class="hud-timeline">
+        <div class="t-label">TEMPORAL_PLAYBACK</div>
+        <div class="t-cursor" id="chrono-cursor">LIVE T-0s</div>
+        <input type="range" id="chrono-slider" min="0" max="100" value="100" step="1">
+        <button id="chrono-live" class="btn-ghost">LIVE</button>
+      </div>
       <div class="kpi-strip">
         <span><b id="kpi-alerts-24h">&mdash;</b> ALERTS 24H</span>
         <span><b id="kpi-tg-sent">&mdash;</b> TELEGRAM SENT</span>
         <span><b id="kpi-tg-failed">&mdash;</b> TELEGRAM FAILED</span>
         <span><b id="kpi-review">&mdash;</b> REVIEW PENDING</span>
+        <span><b id="kpi-anomalies">&mdash;</b> SILENCE ALERTS</span>
         <span><b id="kpi-zones">&mdash;</b> ZONES ACTIVE</span>
       </div>
       <div class="sys-status">

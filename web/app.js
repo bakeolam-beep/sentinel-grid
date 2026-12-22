@@ -12,8 +12,9 @@ const CATEGORY_COLORS = {
   weather: '#94a3b8', protest: '#fb923c', utility: '#818cf8', health: '#22c55e', other: '#64748b',
 };
 const BLAST_RADII = {
-  fire: [300, 800], security: [500, 1500], accident: [200, 500], flood: [1000, 3000],
-  weather: [5000, 15000], protest: [400, 1000], utility: [800, 2000], health: [400, 1000], other: [300, 800],
+  fire: [300, 800, 1500], security: [500, 1200, 2200], accident: [200, 500, 1000],
+  flood: [1000, 2500, 4000], weather: [5000, 12000, 20000], protest: [400, 1000, 1800],
+  utility: [800, 1800, 3000], health: [400, 1000, 1800], other: [300, 800, 1500],
 };
 
 /* ---------- state ---------- */
@@ -37,6 +38,8 @@ const S = {
   radarRunning: false,
   radarT: 0,
   loginInFlight: false,
+  scrubTime: null,
+  anomalies: [],
 };
 let mapInitialized = false;
 
@@ -438,6 +441,7 @@ function initMap() {
     addZonesLayer();
     addEventLayers();
     addBlastLayers();
+    addAnomalyLayer();
     updateMapData();
     loadZones();
     S.map.addControl(new maplibregl.NavigationControl(), 'top-right');
@@ -531,15 +535,39 @@ function circleGeojson(lat, lng, radiusMeters, steps = 64) {
   return { type: 'Polygon', coordinates: [coords] };
 }
 
+function createGeoJSONCircle(center, radiusMeters, steps = 64) {
+  const [lat, lng] = center;
+  const coords = [];
+  const R = 6371000;
+  const latRad = lat * Math.PI / 180;
+  for (let i = 0; i <= steps; i++) {
+    const angle = (i / steps) * 2 * Math.PI;
+    const dLat = (radiusMeters / R) * Math.cos(angle) * (180 / Math.PI);
+    const dLng = (radiusMeters / R) * Math.sin(angle) / Math.cos(latRad) * (180 / Math.PI);
+    coords.push([lng + dLng, lat + dLat]);
+  }
+  return { type: 'Polygon', coordinates: [coords] };
+}
+
 function addBlastLayers() {
   S.map.addSource('blast-rings', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   S.map.addLayer({
     id: 'blast-fill', type: 'fill', source: 'blast-rings',
-    paint: { 'fill-color': ['case', ['==', ['get', 'ring'], 'hot'], 'rgba(255,42,85,0.10)', 'rgba(255,170,0,0.06)'], 'fill-opacity': 1 },
+    paint: {
+      'fill-color': [
+        'case', ['==', ['get', 'ring'], 'hot'], 'rgba(255,42,85,0.18)',
+        'rgba(255,170,0,0.08)', 'rgba(0,240,255,0)',
+      ],
+      'fill-opacity': 1,
+    },
   });
   S.map.addLayer({
     id: 'blast-line', type: 'line', source: 'blast-rings',
-    paint: { 'line-color': ['case', ['==', ['get', 'ring'], 'hot'], '#ff2a55', '#ffaa00'], 'line-width': 1.5, 'line-dasharray': ['case', ['==', ['get', 'ring'], 'hot'], [], [3, 3]] },
+    paint: {
+      'line-color': ['case', ['==', ['get', 'ring'], 'hot'], '#ff2a55', '#ffaa00', '#00f0ff'],
+      'line-width': 1.5,
+      'line-dasharray': ['case', ['==', ['get', 'ring'], 'hot'], [], [3, 3], [3, 3]],
+    },
   });
 }
 
@@ -548,6 +576,7 @@ function updateBlastRings(eventId) {
   const feat = (S.events || []).find((e) => e.event_id === eventId);
   if (!feat || feat.state !== 'active') {
     S.map.getSource('blast-rings').setData({ type: 'FeatureCollection', features: [] });
+    hideTargetLock();
     return;
   }
   const detail = S.selectedDetail;
@@ -557,15 +586,19 @@ function updateBlastRings(eventId) {
     const sig = detail.signals[0];
     if (sig.lat != null && sig.lon != null) center = [sig.lat, sig.lon];
   }
-  if (!center) return;
+  if (!center) {
+    hideTargetLock();
+    S.map.getSource('blast-rings').setData({ type: 'FeatureCollection', features: [] });
+    return;
+  }
   const [lat, lng] = center;
   const radii = BLAST_RADII[feat.category] || [300, 800];
   const feats = [
-    { type: 'Feature', geometry: circleGeojson(lat, lng, radii[0]), properties: { ring: 'hot' } },
-    { type: 'Feature', geometry: circleGeojson(lat, lng, radii[1]), properties: { ring: 'caution' } },
+    { type: 'Feature', geometry: createGeoJSONCircle([lat, lng], radii[0]), properties: { ring: 'hot' } },
+    { type: 'Feature', geometry: createGeoJSONCircle([lat, lng], radii[1]), properties: { ring: 'caution' } },
+    { type: 'Feature', geometry: createGeoJSONCircle([lat, lng], radii[2]), properties: { ring: 'safe' } },
   ];
   S.map.getSource('blast-rings').setData({ type: 'FeatureCollection', features: feats });
-  S.map.flyTo({ center: [lng, lat], zoom: 13, pitch: 55, bearing: MAP_BEARING, speed: 1.2, curve: 1.4 });
   showTargetLock();
   setTimeout(() => hideTargetLock(), 800);
 }
@@ -677,19 +710,25 @@ let html = '<div class="section-label">TARGET INTEL DOSSIER</div>';
   if (S.selectedAlert && S.selectedAlert.time_to_detect_seconds != null) {
     ttd = S.selectedAlert.time_to_detect_seconds;
   }
-  html += '<div class="section-label">DELIVERY &amp; TIMING</div>';
-  html += '<div class="blast-line"><span>TTD:</span> <b>' + (ttd != null ? ttd + 's' : '\u2014') + '</b></div>';
 
-  // channels from alerts
+  // channels from selected alert
   let channels = (ev.channels || []);
   if (S.selectedAlert && S.selectedAlert.channels) channels = S.selectedAlert.channels;
-  html += '<div class="blast-line"><span>CHANNELS:</span> <b>' + channels.length + ' active</b></div>';
+  html += '<div class="section-label">CHANNELS</div>';
+  html += '<div class="blast-line"><span>TTD:</span> <b>' + (ttd != null ? ttd + 's' : '\u2014') + '</b></div>';
+  html += '<div class="blast-line"><span>ACTIVE:</span> <b>' + channels.length + '</b></div>';
   channels.forEach((ch) => {
     const cls = ch.sent_count > 0 ? 'delivered' : (ch.pending_count > 0 ? 'pending' : 'failed');
     html += '<div class="blast-line"><span>CHANNEL ' + escapeHtml(ch.channel.toUpperCase()) + ':</span> <span class="delivery-badge ' + cls + '">' + escapeHtml(ch.channel.toUpperCase()) + ' sent=' + ch.sent_count + ' failed=' + ch.failed_count + ' pending=' + ch.pending_count + '</span>';
     if (ch.last_error) html += ' <span class="meta-note">error: ' + escapeHtml(ch.last_error.slice(0, 60)) + '</span>';
     html += '</div>';
   });
+
+  // spoof audit
+  if (signals.length) {
+    const audit = computeSpoofAudit(signals);
+    html += renderSpoofAudit(audit);
+  }
 
   // signals
   html += '<div class="section-label">SIGNALS (' + signals.length + ')</div><div class="signals-list">';
@@ -699,6 +738,10 @@ let html = '<div class="section-label">TARGET INTEL DOSSIER</div>';
     html += '<div class="sig-text">' + escapeHtml(sig.text || '') + '</div></div>';
   });
   html += '</div>';
+
+  // knowledge graph
+  const kg = renderKnowledgeGraph(detail);
+  if (kg) html += kg;
 
   // versions
   html += '<div class="section-label">VERSIONS</div>';
@@ -737,6 +780,186 @@ let html = '<div class="section-label">TARGET INTEL DOSSIER</div>';
   if (closeBtn) closeBtn.addEventListener('click', () => deselectEvent());
 }
 
+/* ---------- spoof audit (client-side) ---------- */
+function computeSpoofAudit(signals) {
+  if (!signals || signals.length < 3) return { velocity: 0, geoDiversity: 1, textDup: 0, badge: 'NOMINAL' };
+  const times = signals.map((s) => s.processed_at || s.added_at || s.ingested_at).filter(Boolean).sort();
+  let minGap = Infinity;
+  for (let i = 1; i < times.length; i++) {
+    const t1 = new Date(times[i].replace('Z', '+00:00')).getTime();
+    const t2 = new Date(times[i - 1].replace('Z', '+00:00')).getTime();
+    const gap = (t1 - t2) / 1000;
+    if (gap < minGap) minGap = gap;
+  }
+  const velocity = times.length > 1 ? (minGap < 2 ? 1 : 0) : 0;
+  const sourceTypes = new Set(signals.map((s) => s.source_type).filter(Boolean));
+  const sourceIds = new Set(signals.map((s) => s.source_id).filter(Boolean));
+  const geoDiversity = signals.length > 2 && sourceTypes.size < 2 ? 1 : 0;
+  const texts = signals.map((s) => (s.text || '').toLowerCase().replace(/\s+/g, ' ').trim()).filter(Boolean);
+  let dupCount = 0;
+  for (let i = 0; i < texts.length; i++) {
+    for (let j = i + 1; j < texts.length; j++) {
+      if (texts[i] === texts[j]) { dupCount++; break; }
+    }
+  }
+  const textDup = texts.length > 0 ? dupCount / texts.length : 0;
+  const isSuspect = (velocity && geoDiversity) || textDup > 0.6;
+  return {
+    velocity: velocity ? 1 : 0,
+    geoDiversity: geoDiversity ? 1 : 0,
+    textDup: Math.round(textDup * 100) / 100,
+    badge: isSuspect ? 'SUSPECTED SPOOF' : 'NOMINAL',
+  };
+}
+
+function renderSpoofAudit(audit) {
+  const barColor = audit.badge === 'SUSPECTED SPOOF' ? 'var(--crimson)' : 'var(--green)';
+  let html = '<div class="section-label">SPOOF AUDIT</div><div class="audit-bars">';
+  html += '<div class="audit-bar"><span class="audit-label">VELOCITY</span>';
+  html += '<div class="audit-track"><div class="audit-fill" style="width:' + (audit.velocity * 100) + '%;background:' + barColor + '"></div></div></div>';
+  html += '<div class="audit-bar"><span class="audit-label">SRC DIV</span>';
+  html += '<div class="audit-track"><div class="audit-fill" style="width:' + (audit.geoDiversity * 100) + '%;background:' + barColor + '"></div></div></div>';
+  html += '<div class="audit-bar"><span class="audit-label">TXT UNIQ</span>';
+  html += '<div class="audit-track"><div class="audit-fill" style="width:' + ((1 - audit.textDup) * 100) + '%;background:' + barColor + '"></div></div></div>';
+  html += '<div class="audit-badge" style="color:' + barColor + '">' + audit.badge + '</div>';
+  html += '</div>';
+  return html;
+}
+
+/* ---------- knowledge graph SVG (dossier) ---------- */
+function renderKnowledgeGraph(detail) {
+  const brief = detail.event?.brief || {};
+  const origins = brief.origins || [];
+  const signals = detail.signals || [];
+  if (!origins.length && !signals.length) return '';
+  const cx = 200, cy = 160, r0 = 30;
+  let svg = '<svg class="kg-svg" viewBox="0 0 400 320" xmlns="http://www.w3.org/2000/svg">';
+  const sourceColors = { report: 'var(--cyan)', rss: 'var(--amber)', weather: 'var(--green)', official: 'var(--crimson)', sensor: '#818cf8', other: 'var(--text-muted)' };
+  const originNodes = origins.slice(0, 4);
+  const signalNodes = signals.slice(0, 6);
+  const oAngStep = (Math.PI * 2) / Math.max(1, originNodes.length);
+  const sAngStep = (Math.PI * 2) / Math.max(1, signalNodes.length);
+  const oR = 90;
+  const sR = 140;
+  originNodes.forEach((o, i) => {
+    const ang = i * oAngStep - Math.PI / 2;
+    const ox = cx + oR * Math.cos(ang);
+    const oy = cy + oR * Math.sin(ang);
+    const st = (o.source_types && o.source_types[0]) || 'other';
+    const col = sourceColors[st] || sourceColors.other;
+    svg += '<circle cx="' + ox + '" cy="' + oy + '" r="18" fill="' + col + '" opacity="0.3" stroke="' + col + '" stroke-width="1"/>';
+    svg += '<text x="' + ox + '" y="' + oy + '" text-anchor="middle" font-size="8" fill="var(--text)" font-family="var(--font-mono)">' + escapeHtml(st.toUpperCase()) + '</text>';
+    svg += '<line x1="' + cx + '" y1="' + cy + '" x2="' + ox + '" y2="' + oy + '" stroke="rgba(0,240,255,0.4)" stroke-width="1"/>';
+  });
+  signalNodes.forEach((s, i) => {
+    const ang = i * sAngStep - Math.PI / 2;
+    const sx = cx + sR * Math.cos(ang);
+    const sy = cy + sR * Math.sin(ang);
+    const st = s.source_type || 'other';
+    const col = sourceColors[st] || sourceColors.other;
+    svg += '<circle cx="' + sx + '" cy="' + sy + '" r="12" fill="' + col + '" opacity="0.25" stroke="' + col + '" stroke-width="1" data-sig="' + escapeHtml(s.signal_id || '') + '"/>';
+    svg += '<text x="' + sx + '" y="' + sy + '" text-anchor="middle" font-size="7" fill="var(--text)" font-family="var(--font-mono)">' + escapeHtml((s.signal_id || 'sig').slice(0, 6)) + '</text>';
+  });
+  svg += '<circle cx="' + cx + '" cy="' + cy + '" r="' + r0 + '" fill="rgba(0,240,255,0.08)" stroke="var(--cyan)" stroke-width="1.5"/>';
+  svg += '<text x="' + cx + '" y="' + (cy + 4) + '" text-anchor="middle" font-size="9" fill="var(--cyan)" font-family="var(--font-mono)">' + escapeHtml((detail.event?.event_id || '').slice(0, 8)) + '</text>';
+  svg += '</svg>';
+  return '<div class="section-label">KNOWLEDGE GRAPH</div><div class="kg-wrap">' + svg + '</div>';
+}
+
+/* ---------- anomalies ---------- */
+async function loadAnomalies() {
+  try {
+    const data = await api('/v1/anomalies');
+    S.anomalies = data.anomalies || [];
+    if (S.mapReady) renderAnomalyLayer();
+  } catch (e) { console.error('loadAnomalies failed', e.message); }
+}
+
+function renderAnomalyLayer() {
+  if (!S.mapReady || !S.map.getSource('anomalies')) return;
+  const feats = (S.anomalies || []).map((a) => {
+    if (!a.h3_polygon) return null;
+    return { type: 'Feature', geometry: a.h3_polygon, properties: { h3_r7: a.h3_r7, drop: a.drop_ratio } };
+  }).filter(Boolean);
+  S.map.getSource('anomalies').setData({ type: 'FeatureCollection', features: feats });
+}
+
+function addAnomalyLayer() {
+  S.map.addSource('anomalies', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  S.map.addLayer({
+    id: 'anomaly-fill', type: 'fill', source: 'anomalies',
+    paint: { 'fill-color': 'rgba(255,170,0,0.08)', 'fill-opacity': 1 },
+  });
+  S.map.addLayer({
+    id: 'anomaly-line', type: 'line', source: 'anomalies',
+    paint: { 'line-color': 'var(--amber)', 'line-width': 1.5, 'line-dasharray': [3, 3] },
+  });
+}
+
+/* ---------- chrono scrubber ---------- */
+function applyScrubFilter() {
+  if (S.scrubTime === null) {
+    S.filteredEvents = S.events || [];
+    S.filteredAlerts = S.alerts || [];
+  } else {
+    const cutoff = new Date(S.scrubTime.replace('Z', '+00:00')).getTime();
+    S.filteredEvents = (S.events || []).filter((e) => {
+      const fs = e.first_seen_at ? new Date(e.first_seen_at.replace('Z', '+00:00')).getTime() : 0;
+      return fs <= cutoff;
+    });
+    const filteredEvtIds = new Set(S.filteredEvents.map((e) => e.event_id));
+    S.filteredAlerts = (S.alerts || []).filter((a) => filteredEvtIds.has(a.event_id));
+  }
+  renderAll();
+}
+
+function setScrubTime(pct) {
+  if (pct >= 100 || !S.events.length) {
+    S.scrubTime = null;
+    S.filteredEvents = S.events || [];
+  } else {
+    const times = (S.events || []).map((e) => e.first_seen_at ? new Date(e.first_seen_at.replace('Z', '+00:00')).getTime() : 0).filter(Boolean);
+    if (!times.length) return;
+    const minT = Math.min(...times);
+    const maxT = Math.max(...times);
+    const targetT = minT + (maxT - minT) * (pct / 100);
+    S.scrubTime = new Date(targetT).toISOString();
+    applyScrubFilter();
+  }
+}
+
+function initChrono() {
+  const slider = $('chrono-slider');
+  const liveBtn = $('chrono-live');
+  if (!slider || !liveBtn) return;
+  slider.addEventListener('input', () => {
+    const pct = parseInt(slider.value, 10);
+    setScrubTime(pct);
+    updateChronoCursor(pct);
+  });
+  liveBtn.addEventListener('click', () => {
+    slider.value = 100;
+    S.scrubTime = null;
+    S.filteredEvents = S.events || [];
+    renderAll();
+    updateChronoCursor(100);
+  });
+}
+
+function updateChronoCursor(pct) {
+  const cursor = $('chrono-cursor');
+  if (!cursor) return;
+  if (pct >= 100 || S.scrubTime === null) {
+    cursor.textContent = 'LIVE T-0s';
+    cursor.style.color = 'var(--green)';
+  } else {
+    const t = new Date(S.scrubTime.replace('Z', '+00:00'));
+    const pad = (n) => (n < 10 ? '0' + n : String(n));
+    cursor.textContent = 'CURSOR ' + pad(t.getUTCHours()) + ':' + pad(t.getUTCMinutes()) + ':' + pad(t.getUTCSeconds()) + 'Z';
+    cursor.style.color = 'var(--amber)';
+  }
+}
+
 /* ---------- tabs ---------- */
 function switchTab(name) {
   S.tab = name;
@@ -745,11 +968,16 @@ function switchTab(name) {
   if (name === 'alerts') renderAlertsTab();
   else if (name === 'review') renderReviewTab();
   else if (name === 'background') renderBackgroundTab();
+  if (name === 'alerts' && !mapInitialized) { initChrono(); mapInitialized = true; }
+  applyScrubFilter();
 }
 
 function renderAlertsTab() {
   const panel = $('tab-alerts');
-  const alerts = (S.alerts || []);
+  const alerts = (S.alerts || []).filter((a) => {
+    if (S.scrubTime === null) return true;
+    return a.first_seen_at ? new Date(a.first_seen_at.replace('Z', '+00:00')).getTime() >= new Date(S.scrubTime.replace('Z', '+00:00')).getTime() : true;
+  });
   let html = '';
   alerts.forEach((a) => {
     const zonesStr = (a.zones || []).map((z) => escapeHtml(z.name || 'N zones')).join(', ') || '\u2014';
@@ -832,6 +1060,7 @@ function loadAll() {
     S.overview = results[1] || {};
     S.events = (results[2].events || []).filter((e) => e.state === 'active');
     renderAll();
+    loadAnomalies();
   }).catch((err) => {
     console.error('loadAll failed', err.message);
   });
