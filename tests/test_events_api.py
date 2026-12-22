@@ -227,7 +227,7 @@ def test_get_events_limit_validated(tmp_path, monkeypatch):
         resp = client.get("/v1/events?limit=0")
         assert resp.status_code == 400
         assert resp.json()["code"] == "invalid_limit"
-        resp = client.get("/v1/events?limit=201")
+        resp = client.get("/v1/events?limit=1001")
         assert resp.status_code == 400
         assert resp.json()["code"] == "invalid_limit"
         resp = client.get("/v1/events?limit=50")

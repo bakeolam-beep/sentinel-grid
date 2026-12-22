@@ -388,10 +388,10 @@ def get_events(state: str = "active",
         return JSONResponse(status_code=400,
             content={"code": "invalid_state",
                      "message": "state must be active|rejected|resolved|merged|all"})
-    if limit < 1 or limit > 200:
+    if limit < 1 or limit > 1000:
         return JSONResponse(status_code=400,
             content={"code": "invalid_limit",
-                     "message": "limit must be 1..200"})
+                     "message": "limit must be 1..1000"})
     conn = connection.connect(str(db_path()))
     try:
         result = events.list_events(conn, state=state, category=category,

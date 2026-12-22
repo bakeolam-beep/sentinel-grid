@@ -155,9 +155,8 @@ def _build_brief(conn, event_id, category, confidence,
           signal_count = signals in this origin group
       - origin_count: int — len(origins)
     headline format:
-      f"{category} (conf {confidence:.2f}, "
-      f"{signal_count} signal{'s' if signal_count != 1 else ''}, "
-      f"{origin_count} origin{'s' if origin_count != 1 else ''})"
+      f"{cat_label} · {place_short} · {time_hm} UTC" (or without time)
+      and brief["headline_short"] = f"{cat_label} · {place_short}"
     """
     rows = conn.execute(
         "SELECT es.origin_group, s.source_type, es.added_at, s.signal_id "
@@ -186,9 +185,6 @@ def _build_brief(conn, event_id, category, confidence,
                 "signal_count": len(group_signals),
             })
     origin_count = len(origin_groups)
-    headline = f"{category} (conf {confidence:.2f}, " \
-               f"{signal_count} signal{'s' if signal_count != 1 else ''}, " \
-               f"{origin_count} origin{'s' if origin_count != 1 else ''})"
     # Reuse place from previous version's brief if available.
     # Filter with LIKE to skip placeholder briefs (the "{}" written
     # temporarily during create_event).
@@ -221,8 +217,34 @@ def _build_brief(conn, event_id, category, confidence,
             )
             if place is None:
                 place = f"{first_sig['lat']:.4f}, {first_sig['lon']:.4f}"
+
+    # Resolve first_seen_at from the latest version row for this event
+    first_seen_at = None
+    fs_row = conn.execute(
+        "SELECT first_seen_at FROM events WHERE event_id=? ORDER BY version ASC LIMIT 1",
+        (event_id,),
+    ).fetchone()
+    if fs_row is not None:
+        first_seen_at = fs_row["first_seen_at"]
+
+    # New headline format: "{CatLabel} · {place_short} · {time_hm} UTC"
+    cat_label = "Unclassified" if category == "other" else \
+        category[:1].upper() + category[1:]
+    place_short = place if place else "Unresolved location"
+    if len(place_short) > 60:
+        place_short = place_short[:57] + "..."
+    time_hm = ""
+    if first_seen_at and len(first_seen_at) >= 16:
+        time_hm = first_seen_at[11:16]
+    if time_hm:
+        headline = f"{cat_label} · {place_short} · {time_hm} UTC"
+    else:
+        headline = f"{cat_label} · {place_short}"
+    headline_short = f"{cat_label} · {place_short}"
+
     return json.dumps({
         "headline": headline,
+        "headline_short": headline_short,
         "signal_count": signal_count,
         "origin_count": origin_count,
         "origins": origin_groups,

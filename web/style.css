@@ -50,6 +50,10 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
   background: var(--bg-void);
   overflow: hidden;
 }
+#feed-view {
+  position: fixed; inset: 0; overflow: hidden;
+  background: transparent;
+}
 #login-view #bg-canvas {
   position: absolute; inset: 0; width: 100%; height: 100%;
   z-index: 0; pointer-events: none;
@@ -225,6 +229,14 @@ input:-webkit-autofill:focus {
 
 #map {
   position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1;
+  background: var(--bg-panel-solid);
+}
+#map-status {
+  position: absolute; inset: 12px; z-index: 5; pointer-events: none;
+  font-family: var(--font-mono); font-size: 11px;
+  color: var(--crimson); background: rgba(2, 4, 8, 0.88);
+  padding: 6px 10px; border: 1px solid var(--border-strong);
+  border-radius: var(--r-control); display: none;
 }
 
 .hud-topbar {
@@ -677,3 +689,23 @@ input:-webkit-autofill:focus {
 .hud-dossier [class*="coord"] {
   word-break: break-word; overflow-wrap: anywhere;
 }
+
+/* TOAST NOTIFICATIONS */
+.toast-container {
+  position: fixed; top: 66px; right: 16px; z-index: 200;
+  display: flex; flex-direction: column; gap: 8px;
+  pointer-events: none;
+}
+.toast {
+  pointer-events: auto;
+  min-width: 220px; max-width: 360px;
+  padding: 10px 14px;
+  background: rgba(6, 11, 19, 0.92);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--green);
+  color: var(--text);
+  font-family: var(--font-mono); font-size: 11px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+}
+.toast.error { border-left-color: var(--crimson); }
+.toast.success { border-left-color: var(--green); }

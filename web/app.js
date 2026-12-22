@@ -79,6 +79,20 @@ function api(path, opts = {}) {
   });
 }
 
+/* ---------- toast notifications ---------- */
+function showToast(message, kind) {
+  kind = kind || 'success';
+  const container = $('toast-container');
+  if (!container) return;
+  const toast = document.createElement('div');
+  toast.className = 'toast ' + (kind === 'error' ? 'error' : (kind === 'success' ? 'success' : ''));
+  toast.textContent = message;
+  container.appendChild(toast);
+  setTimeout(() => {
+    if (toast.parentNode) toast.parentNode.removeChild(toast);
+  }, 4000);
+}
+
 /* ---------- view switching (single source of truth: body.dataset.view) ---------- */
 function showView(which) {
   document.body.dataset.view = which;
@@ -106,6 +120,7 @@ function showView(which) {
     if (!mapInitialized) { initMap(); mapInitialized = true; }
     updateTopbarUser();
     startSse();
+    startPolling();
     loadAll();
   }
 }
@@ -156,8 +171,8 @@ function onLogin(e) {
 /* ---------- logout ---------- */
 function onLogout() {
   api('/v1/auth/logout', { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
-    .then(() => { resetState(); showView('login'); })
-    .catch(() => { resetState(); showView('login'); });
+    .then(() => { resetState(); stopPolling(); showView('login'); })
+    .catch(() => { resetState(); stopPolling(); showView('login'); });
 }
 
 function resetState() {
@@ -425,27 +440,97 @@ function drawRadarFrame() {
 }
 
 /* ---------- map ---------- */
+function updateMapStatus(msg, isError = false) {
+  const el = $('map-status');
+  if (!el) return;
+  el.textContent = msg;
+  if (isError) {
+    el.style.display = 'block';
+    el.style.color = 'var(--crimson)';
+    el.style.borderColor = 'var(--crimson)';
+  } else if (msg === 'ONLINE') {
+    el.style.display = 'none';
+  } else {
+    el.style.display = 'block';
+    el.style.color = 'var(--green)';
+    el.style.borderColor = 'var(--green)';
+  }
+}
+}
+
 function initMap() {
-  if (S.map || typeof maplibregl === 'undefined') return;
-  S.map = new maplibregl.Map({
-    container: 'map',
-    style: MAP_STYLE,
-    center: MAP_CENTER,
-    zoom: MAP_ZOOM,
-    pitch: MAP_PITCH,
-    bearing: MAP_BEARING,
-    attributionControl: false,
+  if (S.map) return;
+  if (typeof maplibregl === 'undefined') {
+    updateMapStatus('VECTOR ENGINE: LOADING...', false);
+    // Try to load MapLibre v4.7.1 as fallback
+    const script = document.createElement('script');
+    script.src = 'https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js';
+    script.onload = () => {
+      if (window.maplibregl) {
+        initMap();
+      } else {
+        updateMapStatus('MAP ENGINE UNAVAILABLE — CHECK CONNECTION/CDN', true);
+      }
+    };
+    script.onerror = () => {
+      updateMapStatus('MAP ENGINE UNAVAILABLE — CHECK CONNECTION/CDN', true);
+    };
+    document.head.appendChild(script);
+    return;
+  }
+  updateMapStatus('VECTOR ENGINE: LOADING...', false);
+
+  const fallbackStyle = 'https://tiles.openfreemap.org/styles/fiord';
+  let styleFallbackAttempted = false;
+
+  try {
+    S.map = new maplibregl.Map({
+      container: 'map',
+      style: MAP_STYLE,
+      center: MAP_CENTER,
+      zoom: MAP_ZOOM,
+      pitch: MAP_PITCH,
+      bearing: MAP_BEARING,
+      attributionControl: false,
+    });
+  } catch (e) {
+    console.error('Map construction failed:', e);
+    updateMapStatus('MAP ENGINE UNAVAILABLE — CHECK CONNECTION/CDN', true);
+    return;
+  }
+
+  S.map.on('error', (e) => {
+    console.error('MapLibre error:', e.error);
+    if (!styleFallbackAttempted && e.error && e.error.message && e.error.message.includes('style')) {
+      styleFallbackAttempted = true;
+      updateMapStatus('SWITCHING TO FALLBACK STYLE...', false);
+      S.map.setStyle(fallbackStyle).catch(() => {
+        updateMapStatus('MAP ENGINE UNAVAILABLE — CHECK CONNECTION/CDN', true);
+      });
+    }
   });
+
+  S.map.on('style.load', () => {
+    updateMapStatus('STYLE LOADED', false);
+  });
+
   S.map.on('load', () => {
-    S.mapReady = true;
-    addZonesLayer();
-    addEventLayers();
-    addBlastLayers();
-    addAnomalyLayer();
-    updateMapData();
-    loadZones();
-    S.map.addControl(new maplibregl.NavigationControl(), 'top-right');
+    try {
+      S.mapReady = true;
+      updateMapStatus('ONLINE', false);
+      addZonesLayer();
+      addEventLayers();
+      addBlastLayers();
+      addAnomalyLayer();
+      updateMapData();
+      loadZones();
+      S.map.addControl(new maplibregl.NavigationControl(), 'top-right');
+    } catch (e) {
+      console.error('Map load layer error:', e);
+      updateMapStatus('LAYER ERROR — PARTIAL LOAD', true);
+    }
   });
+
   S.map.on('click', (e) => {
     const feats = S.map.queryRenderedFeatures(e.point, { layers: ['event-hex-fill', 'event-points'] });
     if (feats.length) {
@@ -454,6 +539,15 @@ function initMap() {
       deselectEvent();
     }
   });
+}
+
+// Ensure map resizes when feed view becomes visible
+function ensureMapSize() {
+  if (S.map) {
+    setTimeout(() => {
+      try { S.map.resize(); } catch (e) { console.error('map resize failed', e); }
+    }, 50);
+  }
 }
 
 function loadZones() {
@@ -714,15 +808,21 @@ let html = '<div class="section-label">TARGET INTEL DOSSIER</div>';
   // channels from selected alert
   let channels = (ev.channels || []);
   if (S.selectedAlert && S.selectedAlert.channels) channels = S.selectedAlert.channels;
-  html += '<div class="section-label">CHANNELS</div>';
-  html += '<div class="blast-line"><span>TTD:</span> <b>' + (ttd != null ? ttd + 's' : '\u2014') + '</b></div>';
-  html += '<div class="blast-line"><span>ACTIVE:</span> <b>' + channels.length + '</b></div>';
-  channels.forEach((ch) => {
-    const cls = ch.sent_count > 0 ? 'delivered' : (ch.pending_count > 0 ? 'pending' : 'failed');
-    html += '<div class="blast-line"><span>CHANNEL ' + escapeHtml(ch.channel.toUpperCase()) + ':</span> <span class="delivery-badge ' + cls + '">' + escapeHtml(ch.channel.toUpperCase()) + ' sent=' + ch.sent_count + ' failed=' + ch.failed_count + ' pending=' + ch.pending_count + '</span>';
-    if (ch.last_error) html += ' <span class="meta-note">error: ' + escapeHtml(ch.last_error.slice(0, 60)) + '</span>';
-    html += '</div>';
-  });
+
+  html += '<div class="section-label">DELIVERY & TIMING</div>';
+  if (channels.length === 0) {
+    html += '<div class="blast-line"><span>TTD:</span> <b>\u2014 (awaiting dispatch)</b></div>';
+    html += '<div class="blast-line"><span>CHANNELS:</span> <b>NOT DISPATCHED \u2014 CONFIRM EVENT TO DISPATCH</b></div>';
+  } else {
+    html += '<div class="blast-line"><span>TTD:</span> <b>' + (ttd != null ? ttd + 's' : '\u2014') + '</b></div>';
+    html += '<div class="blast-line"><span>ACTIVE:</span> <b>' + channels.length + '</b></div>';
+    channels.forEach((ch) => {
+      const cls = ch.sent_count > 0 ? 'delivered' : (ch.pending_count > 0 ? 'pending' : 'failed');
+      html += '<div class="blast-line"><span>CHANNEL ' + escapeHtml(ch.channel.toUpperCase()) + ':</span> <span class="delivery-badge ' + cls + '">' + escapeHtml(ch.channel.toUpperCase()) + ' sent=' + ch.sent_count + ' failed=' + ch.failed_count + ' pending=' + ch.pending_count + '</span>';
+      if (ch.last_error) html += ' <span class="meta-note">error: ' + escapeHtml(ch.last_error.slice(0, 60)) + '</span>';
+      html += '</div>';
+    });
+  }
 
   // spoof audit
   if (signals.length) {
@@ -990,7 +1090,7 @@ function renderAlertsTab() {
     html += '<div class="alert-row ' + (a.severity === 'critical' ? 'critical' : a.severity === 'high' ? 'high' : '') + '" data-event-id="' + escapeHtml(a.event_id) + '">';
     html += '<div class="alert-row-top"><span class="cat-tag">' + escapeHtml((a.category || 'other').toUpperCase()) + '</span><span class="sev-badge">' + escapeHtml((a.severity || 'low').toUpperCase()) + '</span><span class="sev-badge">V' + a.version + '</span></div>';
     html += '<div class="alert-row-place">' + escapeHtml(a.brief && a.brief.place ? a.brief.place : '\u2014') + '</div>';
-    html += '<div class="alert-row-headline">' + escapeHtml((a.brief && a.brief.headline) ? a.brief.headline : '\u2014') + '</div>';
+    html += '<div class="alert-row-headline">' + escapeHtml(renderHeadline({category: a.category, brief: a.brief})) + '</div>';
     html += '<div class="alert-row-meta"><span>' + zonesStr + '</span><span>\u00b7 conf ' + (a.confidence || 0).toFixed(2) + '</span>' + (ttd ? '<span>' + ttd + '</span>' : '') + '<span>' + channelsHtml + '</span></div>';
     html += '</div>';
   });
@@ -1000,14 +1100,14 @@ function renderAlertsTab() {
 
 function renderReviewTab() {
   const panel = $('tab-review');
-  const events = (S.events || []).filter((e) => e.state === 'active' && e.confidence >= 0.40 && e.confidence < 0.65);
+  const events = (S.events || []).filter((e) => e.state === 'active' && e.category !== 'other' && e.confidence >= 0.40 && e.confidence < 0.65);
   let html = '';
   events.forEach((e) => {
     const brief = e.brief || {};
     html += '<div class="review-row" data-event-id="' + escapeHtml(e.event_id) + '">';
     html += '<div class="review-row-top"><span class="cat-tag">' + escapeHtml((e.category || 'other').toUpperCase()) + '</span><span class="sev-badge">' + escapeHtml((e.severity || 'low').toUpperCase()) + '</span><span class="sev-badge">V' + e.current_version + '</span><span class="conf-pill">' + (e.confidence || 0).toFixed(2) + '</span></div>';
     html += '<div class="review-row-place">' + escapeHtml(e.place || brief.place || '\u2014') + '</div>';
-    html += '<div class="review-row-headline">' + escapeHtml(brief.headline || '\u2014') + '</div>';
+    html += '<div class="review-row-headline">' + escapeHtml(renderHeadline(e)) + '</div>';
     html += '<div class="review-row-actions"><button class="btn-confirm">CONFIRM</button><button class="btn-reject">REJECT</button></div>';
     html += '</div>';
   });
@@ -1024,7 +1124,7 @@ function renderBackgroundTab() {
     const st = (brief.origins && brief.origins[0] && brief.origins[0].source_types && brief.origins[0].source_types[0]) || 'other';
     html += '<div class="bg-row" data-event-id="' + escapeHtml(e.event_id) + '">';
     html += '<div class="source-badge ' + escapeHtml(st) + '">' + escapeHtml(st.toUpperCase()) + '</div>';
-    html += '<div class="bg-info">' + escapeHtml(e.place || brief.place || '\u2014') + ' \u00b7 ' + escapeHtml(brief.headline || '\u2014') + '</div>';
+    html += '<div class="bg-info">' + escapeHtml(renderHeadline(e)) + '</div>';
     html += '<div class="bg-time">' + fmtTime(e.first_seen_at || e.last_updated_at) + '</div>';
     html += '</div>';
   });
@@ -1048,22 +1148,80 @@ function renderKPI() {
   setKpi('kpi-review', o.review_pending);
   setKpi('kpi-zones', o.zones_active);
   const n = $('node-count');
-  if (n) n.textContent = (S.events || []).length;
+  if (n) {
+    const total = (o && o.events_active != null) ? o.events_active : (S.events || []).length;
+    if ((S.events || []).length === 500 && total > (S.events || []).length) {
+      n.textContent = (S.events || []).length + ' of ' + total;
+    } else {
+      n.textContent = (S.events || []).length;
+    }
+  }
+}
+
+function renderHeadline(ev) {
+  const cat = (ev && ev.category) || 'event';
+  const catLabel = cat === 'other' ? 'Unclassified' : (cat.charAt(0).toUpperCase() + cat.slice(1));
+  const brief = ev && ev.brief ? ev.brief : {};
+  const placeStr = brief.place || ev.place || 'Unresolved location';
+  const placeShort = placeStr.length > 60 ? placeStr.slice(0, 57) + '...' : placeStr;
+  const fs = ev.first_seen_at || '';
+  if (fs.length >= 16) {
+    const hm = fs.slice(11, 16);
+    return `${catLabel} · ${placeShort} · ${hm} UTC`;
+  }
+  return `${catLabel} · ${placeShort}`;
 }
 
 function loadAll() {
-  Promise.all([
+  Promise.allSettled([
     api('/v1/alerts?limit=500'),
     api('/v1/overview'),
     api('/v1/events?state=active&limit=500'),
+    api('/v1/zones'),
+    api('/v1/anomalies'),
   ]).then((results) => {
-    S.alerts = results[0].alerts || [];
-    S.overview = results[1] || {};
-    S.events = (results[2].events || []).filter((e) => e.state === 'active');
+    const alertsResult = results[0];
+    const overviewResult = results[1];
+    const eventsResult = results[2];
+    const zonesResult = results[3];
+    const anomaliesResult = results[4];
+
+    if (alertsResult.status === 'fulfilled') {
+      S.alerts = alertsResult.value.alerts || [];
+    } else {
+      console.error('alerts fetch failed:', alertsResult.reason);
+    }
+
+    if (overviewResult.status === 'fulfilled') {
+      S.overview = overviewResult.value || {};
+    } else {
+      console.error('overview fetch failed:', overviewResult.reason);
+    }
+
+    if (eventsResult.status === 'fulfilled') {
+      const allEvents = eventsResult.value.events || [];
+      S.events = allEvents.filter((e) => e.state === 'active');
+    } else {
+      console.error('events fetch failed:', eventsResult.reason);
+      S.events = [];
+    }
+
+    if (zonesResult.status === 'fulfilled') {
+      S.zones = zonesResult.value.zones || [];
+    } else {
+      S.zones = [];
+    }
+
+    if (anomaliesResult.status === 'fulfilled') {
+      S.anomalies = anomaliesResult.value.anomalies || [];
+    } else {
+      S.anomalies = [];
+    }
+
     renderAll();
     loadAnomalies();
   }).catch((err) => {
-    console.error('loadAll failed', err.message);
+    console.error('loadAll unexpected error:', err.message);
   });
 }
 
@@ -1083,9 +1241,11 @@ function submitReview(eventId, action) {
     body: JSON.stringify({ action, note: '' }),
     headers: { 'Content-Type': 'application/json' },
   }).then(() => {
+    showToast('Event ' + action + 'ed', 'success');
     loadAll();
     if (S.selectedId === eventId) deselectEvent();
   }).catch((err) => {
+    showToast('Review failed: ' + err.message, 'error');
     console.error('review failed', err.message);
   });
 }
@@ -1144,7 +1304,7 @@ function connectSSE() {
       const m = JSON.parse(ev.data);
       if (m && m.event_id) {
         const idx = S.events.findIndex((e) => e.event_id === m.event_id);
-        if (idx >= 0) S.events[idx] = m; else S.events.unshift(m);
+        if (idx >= 0) S.events[idx] = m else S.events.unshift(m);
         renderKPI();
         if (S.tab === 'alerts') renderAlertsTab();
         else if (S.tab === 'review') renderReviewTab();
@@ -1153,6 +1313,19 @@ function connectSSE() {
       }
     } catch (e) { /* ignore malformed stream payloads */ }
   };
+}
+
+/* ---------- polling / freshness ---------- */
+let pollingInterval = null;
+function startPolling() {
+  if (pollingInterval) clearInterval(pollingInterval);
+  pollingInterval = setInterval(loadAll, 5000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') loadAll();
+  });
+}
+function stopPolling() {
+  if (pollingInterval) { clearInterval(pollingInterval); pollingInterval = null; }
 }
 
 function tickClock() {
