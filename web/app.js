@@ -448,7 +448,7 @@ function updateMapStatus(msg, isError = false) {
     el.style.display = 'block';
     el.style.color = 'var(--crimson)';
     el.style.borderColor = 'var(--crimson)';
-  } else if (msg === 'ONLINE') {
+  } else if (msg === 'VECTOR ENGINE: ONLINE (tiles loaded)') {
     el.style.display = 'none';
   } else {
     el.style.display = 'block';
@@ -456,35 +456,35 @@ function updateMapStatus(msg, isError = false) {
     el.style.borderColor = 'var(--green)';
   }
 }
+
 function initMap() {
   if (S.map) return;
   if (typeof maplibregl === 'undefined') {
     updateMapStatus('VECTOR ENGINE: LOADING...', false);
-    // Try to load MapLibre v4.7.1 as fallback
     const script = document.createElement('script');
     script.src = 'https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js';
-    script.onload = () => {
-      if (window.maplibregl) {
-        initMap();
-      } else {
-        updateMapStatus('MAP ENGINE UNAVAILABLE — CHECK CONNECTION/CDN', true);
-      }
-    };
-    script.onerror = () => {
-      updateMapStatus('MAP ENGINE UNAVAILABLE — CHECK CONNECTION/CDN', true);
-    };
+    script.onload = () => { if (window.maplibregl) { initMap(); } else { updateMapStatus('VECTOR ENGINE OFFLINE — CDN LOAD FAILED', true); } };
+    script.onerror = () => { updateMapStatus('VECTOR ENGINE OFFLINE — CDN LOAD FAILED', true); };
     document.head.appendChild(script);
     return;
   }
   updateMapStatus('VECTOR ENGINE: LOADING...', false);
 
+  const primaryStyle = MAP_STYLE;
   const fallbackStyle = 'https://tiles.openfreemap.org/styles/fiord';
-  let styleFallbackAttempted = false;
+  const inlineStyle = { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#060b13' } }] };
+
+  let resolved = false;
+
+  const done = (msg2, isError) => {
+    resolved = true;
+    updateMapStatus(msg2, isError);
+  };
 
   try {
     S.map = new maplibregl.Map({
       container: 'map',
-      style: MAP_STYLE,
+      style: primaryStyle,
       center: MAP_CENTER,
       zoom: MAP_ZOOM,
       pitch: MAP_PITCH,
@@ -493,29 +493,38 @@ function initMap() {
     });
   } catch (e) {
     console.error('Map construction failed:', e);
-    updateMapStatus('MAP ENGINE UNAVAILABLE — CHECK CONNECTION/CDN', true);
+    updateMapStatus('VECTOR ENGINE OFFLINE — MAP CONSTRUCTION FAILED', true);
     return;
   }
 
-  S.map.on('error', (e) => {
-    console.error('MapLibre error:', e.error);
-    if (!styleFallbackAttempted && e.error && e.error.message && e.error.message.includes('style')) {
-      styleFallbackAttempted = true;
-      updateMapStatus('SWITCHING TO FALLBACK STYLE...', false);
-      S.map.setStyle(fallbackStyle).catch(() => {
-        updateMapStatus('MAP ENGINE UNAVAILABLE — CHECK CONNECTION/CDN', true);
+  const applyFallback = () => {
+    try {
+      S.map.setStyle(fallbackStyle);
+      S.map.once('style.load', () => { done('VECTOR ENGINE: ONLINE (tiles loaded)', false); });
+      S.map.once('error', () => {
+        try { S.map.setStyle(inlineStyle); } catch (e2) { console.error('inline style failed', e2); }
+        done('VECTOR ENGINE OFFLINE — FALLBACK FAILED', true);
       });
+    } catch (e) {
+      try { S.map.setStyle(inlineStyle); } catch (e2) { console.error('inline style failed', e2); }
+      done('VECTOR ENGINE OFFLINE — MAP FAILED', true);
+    }
+  };
+
+  S.map.on('error', (e) => {
+    console.warn('map error', e);
+    if (!resolved) {
+      resolved = true;
+      const msg = e.error && e.error.message ? e.error.message : 'style/tile error';
+      updateMapStatus('OFFLINE: ' + msg, true);
+      applyFallback();
     }
   });
 
-  S.map.on('style.load', () => {
-    updateMapStatus('STYLE LOADED', false);
-  });
-
-  S.map.on('load', () => {
+  S.map.once('style.load', () => {
+    done('VECTOR ENGINE: ONLINE (tiles loaded)', false);
     try {
       S.mapReady = true;
-      updateMapStatus('ONLINE', false);
       addZonesLayer();
       addEventLayers();
       addBlastLayers();
@@ -529,6 +538,14 @@ function initMap() {
     }
   });
 
+  setTimeout(() => {
+    if (!resolved) {
+      resolved = true;
+      updateMapStatus('OFFLINE: style load timeout', true);
+      applyFallback();
+    }
+  }, 5000);
+
   S.map.on('click', (e) => {
     const feats = S.map.queryRenderedFeatures(e.point, { layers: ['event-hex-fill', 'event-points'] });
     if (feats.length) {
@@ -537,15 +554,6 @@ function initMap() {
       deselectEvent();
     }
   });
-}
-
-// Ensure map resizes when feed view becomes visible
-function ensureMapSize() {
-  if (S.map) {
-    setTimeout(() => {
-      try { S.map.resize(); } catch (e) { console.error('map resize failed', e); }
-    }, 50);
-  }
 }
 
 function loadZones() {
@@ -1098,7 +1106,7 @@ function renderAlertsTab() {
 
 function renderReviewTab() {
   const panel = $('tab-review');
-  const events = (S.events || []).filter((e) => e.state === 'active' && e.category !== 'other' && e.confidence >= 0.40 && e.confidence < 0.65);
+  const events = (S.events || []).filter((e) => e.state === 'active' && e.category !== 'other' && e.confidence >= 0.40 && e.confidence < 0.65 && !e.has_review);
   let html = '';
   events.forEach((e) => {
     const brief = e.brief || {};
@@ -1106,7 +1114,7 @@ function renderReviewTab() {
     html += '<div class="review-row-top"><span class="cat-tag">' + escapeHtml((e.category || 'other').toUpperCase()) + '</span><span class="sev-badge">' + escapeHtml((e.severity || 'low').toUpperCase()) + '</span><span class="sev-badge">V' + e.current_version + '</span><span class="conf-pill">' + (e.confidence || 0).toFixed(2) + '</span></div>';
     html += '<div class="review-row-place">' + escapeHtml(e.place || brief.place || '\u2014') + '</div>';
     html += '<div class="review-row-headline">' + escapeHtml(renderHeadline(e)) + '</div>';
-    html += '<div class="review-row-actions"><button class="btn-confirm">CONFIRM</button><button class="btn-reject">REJECT</button></div>';
+    html += '<div class="review-row-actions"><button type="button" class="btn-confirm" data-action="confirm">CONFIRM</button><button type="button" class="btn-reject" data-action="reject">REJECT</button></div>';
     html += '</div>';
   });
   panel.innerHTML = html || '<div class="empty-note">No events in review band</div>';
@@ -1202,6 +1210,8 @@ function loadAll() {
     } else {
       console.error('events fetch failed:', eventsResult.reason);
       S.events = [];
+      const banner = $('events-load-banner');
+      if (banner) banner.textContent = 'EVENTS LOAD FAILED — ' + (eventsResult.reason && eventsResult.reason.message ? eventsResult.reason.message : 'network');
     }
 
     if (zonesResult.status === 'fulfilled') {
@@ -1258,21 +1268,43 @@ document.addEventListener('DOMContentLoaded', () => {
     const tab = e.target.closest('.tab[data-tab]');
     if (tab) { switchTab(tab.getAttribute('data-tab')); return; }
     const row = e.target.closest('.alert-row[data-event-id], .review-row[data-event-id], .bg-row[data-event-id]');
-    if (row) { selectEvent(row.getAttribute('data-event-id')); return; }
-    const btn = e.target.closest('.btn-confirm, .btn-reject');
-    if (btn) {
-      const row = btn.closest('.review-row[data-event-id]');
-      if (row) {
-        submitReview(row.getAttribute('data-event-id'), btn.classList.contains('btn-confirm') ? 'confirm' : 'reject');
-        e.stopPropagation();
-        return;
-      }
-    }
+    if (row && !e.target.closest('button')) { selectEvent(row.getAttribute('data-event-id')); return; }
   });
+  if ($('tab-review')) {
+    $('tab-review').addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-action]');
+      if (!btn) return;
+      e.stopPropagation();
+      const row = btn.closest('[data-event-id]');
+      if (!row) return;
+      const eventId = row.dataset.eventId;
+      const action = btn.dataset.action;
+      btn.disabled = true;
+      try {
+        await api(`/v1/events/${eventId}/review`, { method:'POST', body: JSON.stringify({action, note:`operator ${action}`}) });
+        row.remove();
+        showToast(`Event ${action}ed`, action==='confirm' ? 'success' : 'error');
+        await loadAll();
+      } catch (err) {
+        showToast(`Review failed: ${err.message||'error'}`, 'error');
+        console.error('review failed', err);
+      } finally { btn.disabled = false; }
+    });
+  }
   checkAuth();
   setInterval(tickClock, 1000);
   tickClock();
 });
+
+// Ensure map resizes when feed view becomes visible or window resizes
+function ensureMapSize() {
+  if (S.map) {
+    setTimeout(() => {
+      try { S.map.resize(); } catch (e) { console.error('map resize failed', e); }
+    }, 50);
+  }
+}
+window.addEventListener('resize', () => { if (S.map) { try { S.map.resize(); } catch (e) { console.error('map resize failed', e); } } });
 
 /* ---------- SSE live status & connection ---------- */
 function setLiveStatus(on) {

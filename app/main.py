@@ -519,9 +519,9 @@ async def stream_alerts(request: Request,
 @app.get("/v1/alerts")
 def get_alerts(limit: int = 100,
               user=Depends(_require_role("viewer", "analyst", "admin"))):
-    if limit < 1 or limit > 500:
+    if limit < 1 or limit > 1000:
         return JSONResponse(status_code=400,
-            content={"code": "invalid_limit", "message": "limit must be 1..500"})
+            content={"code": "invalid_limit", "message": "limit must be 1..1000"})
     conn = connection.connect(str(db_path()))
     try:
         rows = alerts_api.list_alerts(conn, limit=limit)

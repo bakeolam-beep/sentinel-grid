@@ -43,12 +43,11 @@
   <div id="feed-view" hidden>
     <svg id="target-reticle" class="target-reticle" style="display:none;"></svg>
     <div id="map-container">
-      <div id="map">
-        <div id="map-status" class="map-status">MAP ENGINE UNAVAILABLE — CHECK CONNECTION/CDN</div>
-      </div>
+      <div id="map"></div>
+      <div id="map-status" class="map-status">VECTOR ENGINE: LOADING...</div>
       <button id="fit-btn" title="Fit to data">FIT</button>
     </div>
-    <div class="hud-panel hud-overlay"></div>
+    <div class="hud-overlay"></div>
 
     <!-- top HUD bar -->
     <div class="hud-panel hud-topbar">
@@ -89,6 +88,7 @@
       <div id="tab-alerts" class="tab-panel"></div>
       <div id="tab-review" class="tab-panel hidden"></div>
       <div id="tab-background" class="tab-panel hidden"></div>
+      <div id="events-load-banner" class="load-banner" hidden></div>
     </div>
 
     <!-- right dossier panel -->

@@ -327,3 +327,57 @@ def test_app_js_filters_alerts_by_scrub_time(tmp_path, monkeypatch):
     body = resp.text
     assert "filteredAlerts" in body
 
+
+def test_map_status_overlay_present(tmp_path, monkeypatch):
+    """index.html contains id="map-status"."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/")
+    assert resp.status_code == 200
+    body = resp.text
+    assert 'id="map-status"' in body
+
+
+def test_app_js_map_error_handler_and_style_fallback(tmp_path, monkeypatch):
+    """app.js contains map.on('error') and style fallback (fiord / inline style)."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/app.js")
+    assert resp.status_code == 200
+    body = resp.text
+    assert "map.on('error'" in body
+    assert "fiord" in body
+    assert "setStyle" in body
+
+
+def test_review_delegation_and_stop_propagation(tmp_path, monkeypatch):
+    """app.js review click delegation uses closest('button[data-action]') and stopPropagation."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/app.js")
+    assert resp.status_code == 200
+    body = resp.text
+    assert "closest('button[data-action]')" in body
+    assert "stopPropagation" in body
+
+
+def test_review_queue_filter_excludes_has_review(tmp_path, monkeypatch):
+    """app.js review queue filter excludes has_review events."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/app.js")
+    assert resp.status_code == 200
+    body = resp.text
+    assert "has_review" in body
+
+
+def test_load_all_uses_allsettled_and_limit_500(tmp_path, monkeypatch):
+    """app.js loadAll uses Promise.allSettled and limit=500 for events/alerts."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/app.js")
+    assert resp.status_code == 200
+    body = resp.text
+    assert "Promise.allSettled" in body
+    assert "limit=500" in body
+

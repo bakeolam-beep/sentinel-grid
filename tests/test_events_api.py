@@ -542,3 +542,74 @@ def test_event_outside_all_zones_still_stored_and_listed(tmp_path, monkeypatch):
             assert outbox_count == 0, f"expected 0 outbox rows, got {outbox_count}"
         finally:
             conn.close()
+
+
+def test_events_limit_500_returns_200(tmp_path, monkeypatch):
+    with _viewer_client(tmp_path, monkeypatch) as client:
+        resp = client.get("/v1/events?state=active&limit=500")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert 'events' in data
+        assert isinstance(data['events'], list)
+
+
+def test_list_events_has_review_flag(tmp_path, monkeypatch):
+    """list_events should include has_review boolean for each event."""
+    with _analyst_client(tmp_path, monkeypatch) as client:
+        conn = _connect(tmp_path / "test.db")
+        event_id = _create_event(conn, state="active")
+        conn.close()
+        resp = client.get("/v1/events?state=active&limit=50")
+        assert resp.status_code == 200
+        data = resp.json()
+        ev = next((e for e in data["events"] if e["event_id"] == event_id), None)
+        assert ev is not None
+        assert 'has_review' in ev
+        assert ev['has_review'] in (0, False)
+
+
+def test_review_confirm_excludes_from_review_pending(tmp_path, monkeypatch):
+    """Confirming an event via review should decrease review_pending and set has_review."""
+    with _analyst_client(tmp_path, monkeypatch) as client:
+        conn = _connect(tmp_path / "test.db")
+        event_id = _create_event(conn, state="active")  # confidence=0.5 in review band
+        conn.close()
+
+        resp0 = client.get("/v1/overview")
+        assert resp0.status_code == 200
+        pending0 = resp0.json()["review_pending"]
+
+        resp = client.post(f"/v1/events/{event_id}/review",
+                           json={"action": "confirm", "note": "ok"},
+                           headers={"X-Requested-With": "XMLHttpRequest"})
+        assert resp.status_code == 200
+
+        resp1 = client.get("/v1/overview")
+        assert resp1.status_code == 200
+        pending1 = resp1.json()["review_pending"]
+        assert pending1 == pending0 - 1, f"Expected {pending0-1}, got {pending1}"
+
+        resp2 = client.get("/v1/events?state=active&limit=50")
+        assert resp2.status_code == 200
+        ev = next((e for e in resp2.json()["events"] if e["event_id"] == event_id), None)
+        assert ev is not None
+        assert ev['has_review'] in (1, True)
+
+
+def test_review_reject_sets_rejected_and_excludes(tmp_path, monkeypatch):
+    """Rejecting an event sets state=rejected and excludes from review queue."""
+    with _analyst_client(tmp_path, monkeypatch) as client:
+        conn = _connect(tmp_path / "test.db")
+        event_id = _create_event(conn, state="active")
+        conn.close()
+
+        resp = client.post(f"/v1/events/{event_id}/review",
+                           json={"action": "reject", "note": "bad"},
+                           headers={"X-Requested-With": "XMLHttpRequest"})
+        assert resp.status_code == 200
+        assert resp.json()["state"] == "rejected"
+
+        resp2 = client.get("/v1/events?state=active&limit=50")
+        assert resp2.status_code == 200
+        ev = next((e for e in resp2.json()["events"] if e["event_id"] == event_id), None)
+        assert ev is None, "Rejected event should not be in active list"

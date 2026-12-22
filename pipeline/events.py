@@ -478,7 +478,8 @@ def list_events(conn, *, state: str = "active",
     query = (
         "SELECT e.event_id, e.current_version, e.category, e.severity, "
         "e.confidence, e.h3_r7, e.state, e.first_seen_at, e.last_updated_at, "
-        "ev.brief, ev.location_precision, ev.h3_r8, ev.first_seen_at AS ev_first_seen "
+        "ev.brief, ev.location_precision, ev.h3_r8, ev.first_seen_at AS ev_first_seen, "
+        "EXISTS (SELECT 1 FROM audit_log a WHERE a.target = e.event_id AND a.action LIKE 'event.review.%') AS has_review "
         "FROM event_index e "
         "LEFT JOIN events ev ON ev.event_id = e.event_id AND ev.version = e.current_version"
     )

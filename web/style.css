@@ -232,11 +232,19 @@ input:-webkit-autofill:focus {
   background: var(--bg-panel-solid);
 }
 #map-status {
-  position: absolute; inset: 12px; z-index: 5; pointer-events: none;
-  font-family: var(--font-mono); font-size: 11px;
-  color: var(--crimson); background: rgba(2, 4, 8, 0.88);
-  padding: 6px 10px; border: 1px solid var(--border-strong);
-  border-radius: var(--r-control); display: none;
+  position: absolute; left: 12px; bottom: 12px; z-index: 25;
+  font-family: var(--font-mono); font-size: 10px;
+  color: var(--cyan); background: rgba(4, 6, 10, 0.8);
+  padding: 4px 8px; border: 1px solid var(--border);
+  pointer-events: none; border-radius: var(--r-control);
+}
+
+.load-banner {
+  position: absolute; top: 4px; left: 4px; right: 4px; z-index: 12;
+  background: rgba(255, 42, 85, 0.18); color: var(--crimson);
+  font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.08em;
+  padding: 4px 8px; border: 1px solid rgba(255, 42, 85, 0.45);
+  border-radius: 3px; pointer-events: none;
 }
 
 .hud-topbar {

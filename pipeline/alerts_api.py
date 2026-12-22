@@ -290,11 +290,15 @@ def overview_counts(conn: sqlite3.Connection) -> dict:
 
     review_pending = conn.execute(
         """
-        SELECT COUNT(*) FROM event_index
-        WHERE state = 'active'
-          AND category != 'other'
-          AND confidence >= 0.40
-          AND confidence < 0.65
+        SELECT COUNT(*) FROM event_index e
+        WHERE e.state = 'active'
+          AND e.category != 'other'
+          AND e.confidence >= 0.40
+          AND e.confidence < 0.65
+          AND NOT EXISTS (
+            SELECT 1 FROM audit_log a
+            WHERE a.target = e.event_id AND a.action LIKE 'event.review.%'
+          )
         """,
     ).fetchone()[0]
 
