@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import os
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -536,6 +537,68 @@ def get_overview(user=Depends(_require_role("viewer", "analyst", "admin"))):
     finally:
         conn.close()
     return JSONResponse(status_code=200, content=counts)
+
+
+@app.post("/v1/telegram/test")
+async def post_telegram_test(user=Depends(_require_role("admin")),
+                             _csrf=Depends(_require_csrf)):
+    """Send a test message to the configured Telegram chat. Admin-only."""
+    import json as _json
+    import urllib.request as _urlreq
+    import urllib.error as _urlerr
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id:
+        return JSONResponse(status_code=400,
+            content={"ok": False, "status": 400,
+                     "description": "telegram_not_configured"})
+    text = ("SENTINEL GRID TEST // UTC "
+            + datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            + " // Channel verification OK")
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    payload = {"chat_id": chat_id, "text": text,
+               "parse_mode": "HTML", "disable_web_page_preview": True}
+    data = _json.dumps(payload).encode("utf-8")
+    req = _urlreq.Request(
+        url,
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with _urlreq.urlopen(req, timeout=10.0) as resp:
+            status = resp.getcode()
+            body = resp.read().decode("utf-8", errors="replace")
+            try:
+                parsed = _json.loads(body)
+                if parsed.get("ok"):
+                    return JSONResponse(status_code=200,
+                        content={"ok": True, "status": 200,
+                                 "description": None})
+                return JSONResponse(status_code=status,
+                    content={"ok": False, "status": status,
+                             "description": str(parsed.get("description", ""))[:200]})
+            except Exception:
+                return JSONResponse(status_code=status,
+                    content={"ok": True, "status": status, "description": None})
+    except _urlerr.HTTPError as e:
+        status = e.code
+        desc = ""
+        try:
+            body = e.read().decode("utf-8", errors="replace")
+            try:
+                parsed = _json.loads(body)
+                desc = str(parsed.get("description", body[:80]))[:200]
+            except Exception:
+                desc = body[:80]
+        except Exception:
+            pass
+        return JSONResponse(status_code=status,
+            content={"ok": False, "status": status, "description": desc})
+    except Exception as exc:
+        return JSONResponse(status_code=502,
+            content={"ok": False, "status": 502,
+                     "description": f"network_error:{str(exc)[:120]}"})
 
 
 # Mount static web dashboard

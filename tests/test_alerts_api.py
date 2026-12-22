@@ -290,3 +290,226 @@ def test_overview_review_pending_counts_distinct_events(tmp_path, monkeypatch):
     counts = overview_counts(conn)
     assert counts["review_pending"] == 3, counts["review_pending"]
     conn.close()
+
+
+def test_alerts_api_channel_counts_match_outbox(tmp_path, monkeypatch):
+    """Verify that alert channel sent/pending/failed counts match outbox state."""
+    db_file = tmp_path / "alerts_channel_counts.db"
+    _setup_db(db_file)
+    conn = sqlite3.connect(str(db_file), isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    # Execute schema
+    conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    # Zone
+    zone_id = str(uuid.uuid4())
+    conn.execute(
+        "INSERT INTO watch_zones (zone_id, tenant_id, name, polygon_geojson, "
+        "timezone, categories, threshold, created_at) VALUES (?, 'local', ?, ?, ?, ?, ?, ?)",
+        (zone_id, "Zone A",
+         '{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,1],[0,0]]]}',
+         "UTC", '["fire"]', 0.5, now))
+
+    # Event
+    event_id = str(uuid.uuid4())
+    brief = json.dumps({"headline": "Test headline", "signal_count": 1,
+                        "origins": [], "last_material_change": True, "material_reason": "initial",
+                        "place": None})
+    conn.execute(
+        "INSERT INTO events (event_id, version, tenant_id, category, severity, "
+        "confidence, h3_r8, h3_r7, location_precision, brief, state, "
+        "first_seen_at, last_updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (event_id, 1, "local", "fire", "high", 0.8,
+         "88589c9847fffff", "87589c984ffffff", "exact", brief, "active",
+         now, now))
+    conn.execute(
+        "INSERT INTO event_index (event_id, current_version, tenant_id, category, "
+        "severity, confidence, h3_r7, state, first_seen_at, last_updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (event_id, 1, "local", "fire", "high", 0.8, "87589c984ffffff",
+         "active", now, now))
+
+    # Alert 1: SSE delivered (outbox sent_at set)
+    alert_id_1 = str(uuid.uuid4())
+    conn.execute(
+        "INSERT INTO alerts (alert_id, event_id, version, zone_id, channel, created_at) "
+        "VALUES (?,?,1,?,'sse',?)",
+        (alert_id_1, event_id, zone_id, now))
+    conn.execute(
+        "INSERT INTO outbox (alert_id, attempts, next_attempt_at, sent_at, last_error) "
+        "VALUES (?,1,'2027-01-01',?,NULL)",
+        (alert_id_1, now))
+
+    # Alert 2: Telegram pending (attempts == 0, no sent_at)
+    alert_id_2 = str(uuid.uuid4())
+    conn.execute(
+        "INSERT INTO alerts (alert_id, event_id, version, zone_id, channel, created_at) "
+        "VALUES (?,?,1,?,'telegram',?)",
+        (alert_id_2, event_id, zone_id, now))
+    conn.execute(
+        "INSERT INTO outbox (alert_id, attempts, next_attempt_at, sent_at, last_error) "
+        "VALUES (?,0,'2027-01-01',NULL,NULL)",
+        (alert_id_2,))
+
+    # Alert 3: Telegram failed (attempts > 0, no sent_at, has last_error)
+    # Must use a *different* zone_id because (event_id, version, zone_id, channel) is unique.
+    alert_id_3 = str(uuid.uuid4())
+    zone_id_3 = str(uuid.uuid4())
+    conn.execute(
+        "INSERT INTO watch_zones (zone_id, tenant_id, name, polygon_geojson, "
+        "timezone, categories, threshold, created_at) VALUES (?, 'local', ?, ?, ?, ?, ?, ?)",
+        (zone_id_3, "Zone B",
+         '{"type":"Polygon","coordinates":[[[2,2],[3,2],[3,3],[2,3],[2,2]]]}',
+         "UTC", '["fire"]', 0.5, now))
+    conn.execute(
+        "INSERT INTO alerts (alert_id, event_id, version, zone_id, channel, created_at) "
+        "VALUES (?,?,1,?,'telegram',?)",
+        (alert_id_3, event_id, zone_id_3, now))
+    conn.execute(
+        "INSERT INTO outbox (alert_id, attempts, next_attempt_at, sent_at, last_error) "
+        "VALUES (?,3,'2027-01-01',NULL,'chat not found')",
+        (alert_id_3,))
+
+    conn.commit()
+    conn.close()
+
+    # Now run via API client (authenticated viewer)
+    monkeypatch.setenv("SENTINEL_DB_PATH", str(db_file))
+    monkeypatch.setenv("SENTINEL_WORKER_ENABLED", "0")
+    from app.main import app
+    client = _make_viewer_client(db_file, monkeypatch)
+    resp = client.get("/v1/alerts?limit=10")
+    assert resp.status_code == 200
+    data = resp.json()
+    alerts = data["alerts"]
+    # All 3 alerts share the same event_id + version, so they collapse to one group.
+    assert len(alerts) == 1
+    assert alerts[0]["delivery_status"] == "partial"
+
+    # Channel 1 (SSE): sent_count == 1
+    sse_chan = [c for c in alerts[0]["channels"] if c["channel"] == "sse"][0]
+    assert sse_chan["sent_count"] == 1
+    assert sse_chan["pending_count"] == 0
+    assert sse_chan["failed_count"] == 0
+
+    # Channel 2 (Telegram): pending_count == 1 AND failed_count == 1
+    tg_chan = [c for c in alerts[0]["channels"] if c["channel"] == "telegram"][0]
+    assert tg_chan["pending_count"] == 1
+    assert tg_chan["failed_count"] == 1
+    assert tg_chan["sent_count"] == 0
+
+
+def test_telegram_test_tool_exists(tmp_path):
+    """Verify that tools/test_telegram.py exists and can be compiled."""
+    import importlib.util
+    import os
+    tool_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "tools", "test_telegram.py")
+    assert os.path.isfile(tool_path), f"Telegram test tool not found at {tool_path}"
+    # Verify it compiles
+    spec = importlib.util.spec_from_file_location("test_telegram", tool_path)
+    assert spec is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    print(f"Telegram test tool loaded OK from {tool_path}")
+
+
+def test_overview_and_alert_delivery_status(tmp_path, monkeypatch):
+    """Verify that KPI overview counts align with actual outbox delivery status."""
+    db_file = tmp_path / "overview_delivery.db"
+    _setup_db(db_file)
+    conn = sqlite3.connect(str(db_file), isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    # Zone
+    zone_id = str(uuid.uuid4())
+    conn.execute(
+        "INSERT INTO watch_zones (zone_id, tenant_id, name, polygon_geojson, "
+        "timezone, categories, threshold, created_at) VALUES (?, 'local', ?, ?, ?, ?, ?, ?)",
+        (zone_id, "Zone A",
+         '{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,1],[0,0]]]}',
+         "UTC", '["fire"]', 0.5, now))
+
+    # Event
+    event_id = str(uuid.uuid4())
+    brief = json.dumps({"headline": "Test headline", "signal_count": 1,
+                        "origins": [], "last_material_change": True, "material_reason": "initial",
+                        "place": None})
+    conn.execute(
+        "INSERT INTO events (event_id, version, tenant_id, category, severity, "
+        "confidence, h3_r8, h3_r7, location_precision, brief, state, "
+        "first_seen_at, last_updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (event_id, 1, "local", "fire", "high", 0.8,
+         "88589c9847fffff", "87589c984ffffff", "exact", brief, "active",
+         now, now))
+    conn.execute(
+        "INSERT INTO event_index (event_id, current_version, tenant_id, category, "
+        "severity, confidence, h3_r7, state, first_seen_at, last_updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (event_id, 1, "local", "fire", "high", 0.8, "87589c984ffffff",
+         "active", now, now))
+
+    # Alert 1: SSE delivered (sent_at set → counts as delivered)
+    alert_id_1 = str(uuid.uuid4())
+    conn.execute(
+        "INSERT INTO alerts (alert_id, event_id, version, zone_id, channel, created_at) "
+        "VALUES (?,?,1,?,'sse',?)",
+        (alert_id_1, event_id, zone_id, now))
+    conn.execute(
+        "INSERT INTO outbox (alert_id, attempts, next_attempt_at, sent_at, last_error) "
+        "VALUES (?,1,'2027-01-01',?,NULL)",
+        (alert_id_1, now))
+
+    # Alert 2: Telegram pending (no sent_at → counts as pending)
+    alert_id_2 = str(uuid.uuid4())
+    conn.execute(
+        "INSERT INTO alerts (alert_id, event_id, version, zone_id, channel, created_at) "
+        "VALUES (?,?,1,?,'telegram',?)",
+        (alert_id_2, event_id, zone_id, now))
+    conn.execute(
+        "INSERT INTO outbox (alert_id, attempts, next_attempt_at, sent_at, last_error) "
+        "VALUES (?,0,'2027-01-01',NULL,NULL)",
+        (alert_id_2,))
+
+    conn.commit()
+    conn.close()
+
+    # Run via API client (authenticated viewer)
+    monkeypatch.setenv("SENTINEL_DB_PATH", str(db_file))
+    monkeypatch.setenv("SENTINEL_WORKER_ENABLED", "0")
+    from app.main import app
+    client = _make_viewer_client(db_file, monkeypatch)
+
+    # Check overview
+    resp = client.get("/v1/overview")
+    assert resp.status_code == 200
+    data = resp.json()
+    # alerts_24h should be 2 (two alerts within last 24h)
+    assert data["alerts_24h"] == 2, f"Expected 2 alert_24h, got {data['alerts_24h']}"
+    # review_pending should be 0 (no events in review band)
+    assert data["review_pending"] == 0
+    # telegram_sent_24h should be 0 (pending, not sent)
+    assert data["telegram_sent_24h"] == 0, f"Expected 0 telegram_sent_24h, got {data['telegram_sent_24h']}"
+    # telegram_failed_24h should be 0 (pending, not failed)
+    assert data["telegram_failed_24h"] == 0, f"Expected 0 telegram_failed_24h, got {data['telegram_failed_24h']}"
+
+    # Check alerts list
+    resp2 = client.get("/v1/alerts?limit=10")
+    assert resp2.status_code == 200
+    data2 = resp2.json()
+    assert len(data2["alerts"]) == 1  # one alert group (event_id + version)
+
+    # sse sent (1/2 total alerts) + telegram pending → mixed delivery → "partial"
+    assert data2["alerts"][0]["delivery_status"] == "partial"
+
+    # Channel breakdown must match the seeded outbox state
+    sse_chan = [c for c in data2["alerts"][0]["channels"] if c["channel"] == "sse"][0]
+    assert sse_chan["sent_count"] == 1
+    assert sse_chan["pending_count"] == 0
+    assert sse_chan["failed_count"] == 0
+    tg_chan = [c for c in data2["alerts"][0]["channels"] if c["channel"] == "telegram"][0]
+    assert tg_chan["sent_count"] == 0
+    assert tg_chan["pending_count"] == 1
+    assert tg_chan["failed_count"] == 0

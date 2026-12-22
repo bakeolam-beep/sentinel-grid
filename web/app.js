@@ -27,6 +27,7 @@ const S = {
   overview: {},
   selectedId: null,
   selectedDetail: null,
+  selectedAlert: null,
   tab: 'alerts',
   sse: null,
   radarCtx: null,
@@ -261,48 +262,162 @@ function drawRadarFrame() {
   const cy = h / 2;
   const t = S.radarT;
 
-  // subtle hex grid (~60 cells)
-  ctx.strokeStyle = 'rgba(0, 240, 255, 0.07)';
+  // 1. Dark radial vignette
+  const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(w, h));
+  grad.addColorStop(0, 'rgba(2, 4, 18, 0.8)');
+  grad.addColorStop(1, 'rgba(2, 4, 18, 1)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // 2. Lat/Lon graticule every 80px
+  ctx.strokeStyle = 'rgba(0, 240, 255, 0.035)';
   ctx.lineWidth = 1;
-  const cols = 12;
-  const rows = 7;
-  const cellW = w / cols;
-  const cellH = h / rows;
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const x = c * cellW + cellW / 2;
-      const y = r * cellH + cellH / 2;
-      const r2 = (Math.sin(c * 1.3 + r * 0.9 + t * 0.5) * 0.5 + 0.5) * 14 + 12;
+  const graticuleInterval = 80;
+  const stepX = Math.round((cx / (w / 2)) * graticuleInterval);
+  const stepY = Math.round((cy / (h / 2)) * graticuleInterval);
+  for (let x = -cx; x <= cx; x += stepX) {
+    const sx = cx + x;
+    if (sx > 0 && sx < w) {
       ctx.beginPath();
-      for (let i = 0; i < 6; i++) {
-        const a = (i / 6) * Math.PI * 2;
-        ctx.lineTo(x + Math.cos(a) * r2, y + Math.sin(a) * r2);
-      }
+      ctx.moveTo(sx, 0);
+      ctx.lineTo(sx, h);
+      ctx.stroke();
+    }
+  }
+  for (let y = -cy; y <= cy; y += stepY) {
+    const sy = cy + y;
+    if (sy > 0 && sy < h) {
+      ctx.beginPath();
+      ctx.moveTo(0, sy);
+      ctx.lineTo(w, sy);
+      ctx.stroke();
+    }
+  }
+  // Tiny coordinate tick labels (just 4 corners as example)
+  ctx.fillStyle = 'rgba(0, 240, 255, 0.4)';
+  ctx.font = '9px ' + (ctx.font || 'sans-serif');
+  const labels = [
+    [Math.round(-cx / (w / 2) * 180), 'W180', -cx],
+    [Math.round(cx / (w / 2) * 180), 'E180', cx],
+    [Math.round(-cy / (h / 2) * 90), 'S90', -cy],
+    [Math.round(cy / (h / 2) * 90), 'N90', cx]
+  ];
+  for (const [val, txt, x] of labels) {
+    const sx = cx + x;
+    if (sx > 0 && sx < w) {
+      ctx.fillText(txt + '°', sx - 20, 12);
+    }
+  }
+  for (const [val, txt, y] of labels) {
+    const sy = cy + y;
+    if (sy > 0 && sy < h) {
+      ctx.fillText(txt + '°', 3, sy + 4);
+    }
+  }
+
+  // 3. Flat-top H3 hex mesh in background (lighter, larger cells)
+  ctx.strokeStyle = 'rgba(0, 240, 255, 0.045)';
+  ctx.lineWidth = 0.75;
+  const hexSize = Math.max(20, Math.min(w, h) / 12);
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const x = c * hexSize * 1.5;
+      const y = r * hexSize * 0.75 + (c % 2) * hexSize * 0.375;
+      if (x > w || y > h) continue;
+      // flat-top hex: 6 vertices
+      ctx.beginPath();
+      const hh = hexSize * 0.75;
+      const hw = hexSize * 0.5;
+      const topY = y;
+      const bottomY = y + hh;
+      const centerX = x + hw;
+      ctx.moveTo(centerX, topY);
+      ctx.lineTo(x, bottomY);
+      ctx.lineTo(x, topY);
+      ctx.lineTo(centerX - hw * 0.6, topY + hh * 0.5);
+      ctx.lineTo(centerX + hw * 0.6, topY + hh * 0.5);
+      ctx.lineTo(x + hexSize * 1.5, bottomY);
+      ctx.lineTo(x + hexSize * 1.5, topY);
       ctx.closePath();
       ctx.stroke();
     }
   }
 
-  // rotating sweep wedge
-  const ang = (t * 0.75) % (Math.PI * 2);
-  const radius = Math.max(w, h) * 1.25;
+  // 4. Concentric radar range rings (3 rings, centered slightly off-center)
+  const ringCount = 3;
+  const ringOffset = {x: cx * 0.15, y: cy * 0.1};
+  const ringBaseRadius = Math.min(w, h) * 0.3;
+  const ringSpacing = ringBaseRadius / (ringCount + 1);
+  ctx.lineWidth = 1;
+  for (let i = 1; i <= ringCount; i++) {
+    const radius = ringBaseRadius - i * ringSpacing;
+    ctx.beginPath();
+    const cx0 = cx + ringOffset.x;
+    const cy0 = cy + ringOffset.y;
+    ctx.arc(cx0, cy0, radius, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(0, 240, 255, 0.06)';
+    ctx.lineWidth = i % 2 === 0 ? 1 : 1.5;
+    ctx.setLineDash(i % 3 === 0 ? [4, 2] : []);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // 5. Slow radar sweep line — thin radial line + faint trailing gradient
+  const sweepAng = (t * 0.3) % (Math.PI * 2);
   ctx.save();
   ctx.translate(cx, cy);
-  ctx.rotate(ang);
+  ctx.rotate(sweepAng);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(0, 240, 255, 0.03)';
   ctx.beginPath();
   ctx.moveTo(0, 0);
-  ctx.lineTo(radius, -22);
-  ctx.arc(0, 0, radius, -Math.PI / 30, Math.PI / 30);
-  ctx.closePath();
-  ctx.fillStyle = 'rgba(0, 240, 255, 0.05)';
-  ctx.fill();
-  ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.lineTo(radius, -2);
-  ctx.lineTo(radius, 2);
-  ctx.strokeStyle = 'rgba(0, 240, 255, 0.85)';
-  ctx.lineWidth = 2;
+  ctx.lineTo(0, -Math.max(w, h) * 0.55);
   ctx.stroke();
+  // Very faint trailing gradient under the line
+  ctx.globalAlpha = 0.08;
+  ctx.strokeStyle = 'rgba(0, 240, 255, 0.08)';
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.arc(0, 0, Math.max(w, h) * 0.55, 0, sweepAng);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  // 6. Pulsing target blips (3-5 small hex/crosshair nodes)
+  const blipCount = 4;
+  const pulse = (Math.sin(t * 1.5) + 1) / 2; // 0..1
+  const blipRadius = 3 + pulse * 2;
+  const blipAngStep = (Math.PI * 2) / blipCount;
+  for (let i = 0; i < blipCount; i++) {
+    const ang = i * blipAngStep + t * 0.1;
+    const bx = cx + Math.cos(ang) * (Math.min(w, h) * 0.35);
+    const by = cy + Math.sin(ang) * (Math.min(w, h) * 0.35);
+    ctx.save();
+    ctx.translate(bx, by);
+    // pulsing crosshair
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(0, 240, 255, 0.6 * pulse)';
+    ctx.beginPath();
+    ctx.moveTo(-blipRadius, 0);
+    ctx.lineTo(blipRadius, 0);
+    ctx.moveTo(0, -blipRadius);
+    ctx.lineTo(0, blipRadius);
+    ctx.stroke();
+    // pulsing hex
+    ctx.beginPath();
+    ctx.fillStyle = 'rgba(0, 240, 255, 0.3 * pulse)';
+    const bh = blipRadius * 0.8;
+    const bw = blipRadius * 0.4;
+    ctx.moveTo(0, -bh);
+    ctx.lineTo(bw, bh / 2);
+    ctx.lineTo(bw, -bh / 2);
+    ctx.lineTo(0, bh);
+    ctx.lineTo(-bw, bh / 2);
+    ctx.lineTo(-bw, -bh / 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
   ctx.restore();
 }
 
@@ -471,6 +586,9 @@ function selectEvent(eventId) {
   document.querySelectorAll('.review-row.selected').forEach((el) => el.classList.remove('selected'));
   const row = document.querySelector('.alert-row[data-event-id="' + eventId + '"], .review-row[data-event-id="' + eventId + '"], .bg-row[data-event-id="' + eventId + '"]');
   if (row) row.classList.add('selected');
+  // Find matching alert from /v1/alerts for dossier TTD/CHANNELS
+  const matchingAlert = (S.alerts || []).find((a) => a.event_id === eventId);
+  S.selectedAlert = matchingAlert || null;
   updateBlastRings(eventId);
   api('/v1/events/' + encodeURIComponent(eventId)).then((detail) => {
     S.selectedDetail = detail;
@@ -508,15 +626,16 @@ function renderDossier(detail) {
   const circumference = 2 * Math.PI * 40;
   const offset = circumference * (1 - conf);
 
-  let html = '<div class="section-label">TARGET INTEL DOSSIER</div>';
+let html = '<div class="section-label">TARGET INTEL DOSSIER</div>';
   html += '<div class="dossier-header">';
   html += '<button class="dossier-close">X</button>';
-  html += '<div>';
+  html += '<div class="dossier-place-wrapper">';
   html += '<div class="dossier-place">' + escapeHtml(ev.place || 'UNRESOLVED') + '</div>';
   html += '<div class="dossier-coords">' + (h3c ? h3c[0].toFixed(6) + '\u00b0 N, ' + h3c[1].toFixed(6) + '\u00b0 E' : '\u2014') + '</div>';
+  html += '</div>';
   html += '<div class="dossier-h3">' + escapeHtml(ev.h3_r7 || '\u2014') + '</div>';
+  html += '</div>';
   html += '<div class="dossier-badges"><span class="cat-tag">' + escapeHtml((ev.category || 'other').toUpperCase()) + '</span><span class="sev-badge">' + escapeHtml(sev.toUpperCase()) + '</span><span>V' + (ev.version || 1) + '</span></div>';
-  html += '</div></div>';
 
   // confidence gauge
   html += '<div class="section-label">CONFIDENCE GAUGE</div>';
@@ -546,12 +665,16 @@ function renderDossier(detail) {
   html += '<div class="blast-line"><span>CAUTION:</span> <b>' + radii[1] + 'm</b></div>';
 
   // delivery & timing
-  const ttd = ev.time_to_detect_seconds != null ? ev.time_to_detect_seconds : null;
+  let ttd = ev.time_to_detect_seconds != null ? ev.time_to_detect_seconds : null;
+  if (S.selectedAlert && S.selectedAlert.time_to_detect_seconds != null) {
+    ttd = S.selectedAlert.time_to_detect_seconds;
+  }
   html += '<div class="section-label">DELIVERY &amp; TIMING</div>';
   html += '<div class="blast-line"><span>TTD:</span> <b>' + (ttd != null ? ttd + 's' : '\u2014') + '</b></div>';
 
   // channels from alerts
-  const channels = (ev.channels || []);
+  let channels = (ev.channels || []);
+  if (S.selectedAlert && S.selectedAlert.channels) channels = S.selectedAlert.channels;
   html += '<div class="blast-line"><span>CHANNELS:</span> <b>' + channels.length + ' active</b></div>';
   channels.forEach((ch) => {
     const cls = ch.sent_count > 0 ? 'delivered' : (ch.pending_count > 0 ? 'pending' : 'failed');
@@ -795,10 +918,12 @@ function connectSSE() {
 }
 
 function tickClock() {
-  const el = $('utc-clock');
-  if (!el) return;
   const d = new Date();
   const p = (n) => (n < 10 ? '0' + n : String(n));
-  el.textContent = p(d.getUTCHours()) + ':' + p(d.getUTCMinutes()) + ':' + p(d.getUTCSeconds()) + 'Z';
+  const timeStr = p(d.getUTCHours()) + ':' + p(d.getUTCMinutes()) + ':' + p(d.getUTCSeconds()) + 'Z';
+  const el = $('utc-clock');
+  if (el) el.textContent = timeStr;
+  const loginEl = $('login-utc-clock');
+  if (loginEl) loginEl.textContent = timeStr;
 }
 

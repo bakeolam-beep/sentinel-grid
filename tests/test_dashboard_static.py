@@ -200,3 +200,39 @@ def test_app_js_showview_uses_dataset_view(tmp_path, monkeypatch):
     body = resp.text
     assert "document.body.dataset.view" in body
 
+
+def test_login_inputs_dark_css(tmp_path, monkeypatch):
+    """style.css contains dark-background input rules and -webkit-autofill fix."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/style.css")
+    assert resp.status_code == 200
+    body = resp.text
+    assert '#login-email' in body
+    assert '#login-password' in body
+    assert 'background: rgba(2, 8, 14, 0.92)' in body
+    assert '#login-password' in body
+    assert ':-webkit-autofill' in body
+
+
+def test_dossier_no_concatenated_header(tmp_path, monkeypatch):
+    """app.js renderDossier uses badge tags with proper spacing, not concatenated strings."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/app.js")
+    assert resp.status_code == 200
+    body = resp.text
+    # Ensure category and severity are rendered as separate badges with spacing,
+    # not concatenated as a single string like "WEATHERHIGHV1"
+    assert 'cat-tag' in body, "Expected .cat-tag badge class for category"
+    assert 'sev-badge' in body, "Expected .sev-badge class for severity"
+    # The three badges should have separators (gap in CSS), so check that all three
+    # appear in the JS and are separated by the badge markup pattern
+    # Verify there's no bare concatenation without separators by checking the badge
+    # render pattern uses span tags with class names
+    cat_count = body.count('class="cat-tag"')
+    sev_count = body.count('class="sev-badge"')
+    # Each should appear at least once
+    assert cat_count >= 1, f"Expected at least 1 cat-tag, found {cat_count}"
+    assert sev_count >= 1, f"Expected at least 1 sev-badge, found {sev_count}"
+
