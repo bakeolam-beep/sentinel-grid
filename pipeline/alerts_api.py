@@ -292,6 +292,7 @@ def overview_counts(conn: sqlite3.Connection) -> dict:
         """
         SELECT COUNT(*) FROM event_index
         WHERE state = 'active'
+          AND category != 'other'
           AND confidence >= 0.40
           AND confidence < 0.65
         """,
@@ -309,10 +310,23 @@ def overview_counts(conn: sqlite3.Connection) -> dict:
         "SELECT COUNT(*) FROM sources WHERE enabled = 1"
     ).fetchone()[0]
 
+    telegram_pending_24h = conn.execute(
+        """
+        SELECT COUNT(*) FROM outbox o
+        JOIN alerts a ON a.alert_id = o.alert_id
+        WHERE a.channel = 'telegram'
+          AND o.sent_at IS NULL
+          AND o.attempts == 0
+          AND a.created_at >= ?
+        """,
+        (now_minus_24,),
+    ).fetchone()[0]
+
     return {
         "alerts_24h": alerts_24h,
         "telegram_sent_24h": telegram_sent_24h,
         "telegram_failed_24h": telegram_failed_24h,
+        "telegram_pending_24h": telegram_pending_24h,
         "review_pending": review_pending,
         "zones_active": zones_active,
         "events_active": events_active,

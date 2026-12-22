@@ -172,7 +172,8 @@ def test_overview_returns_kpi_keys(tmp_path, monkeypatch):
     assert resp.status_code == 200
     data = resp.json()
     expected_keys = {"alerts_24h", "telegram_sent_24h", "telegram_failed_24h",
-                     "review_pending", "zones_active", "events_active", "sources_enabled"}
+                     "telegram_pending_24h", "review_pending", "zones_active",
+                     "events_active", "sources_enabled"}
     assert set(data.keys()) == expected_keys
     for k in expected_keys:
         assert isinstance(data[k], int)

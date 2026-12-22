@@ -1044,6 +1044,7 @@ function renderKPI() {
   setKpi('kpi-alerts-24h', o.alerts_24h);
   setKpi('kpi-tg-sent', o.telegram_sent_24h);
   setKpi('kpi-tg-failed', o.telegram_failed_24h);
+  setKpi('kpi-tg-pending', o.telegram_pending_24h);
   setKpi('kpi-review', o.review_pending);
   setKpi('kpi-zones', o.zones_active);
   const n = $('node-count');
@@ -1052,9 +1053,9 @@ function renderKPI() {
 
 function loadAll() {
   Promise.all([
-    api('/v1/alerts?limit=100'),
+    api('/v1/alerts?limit=500'),
     api('/v1/overview'),
-    api('/v1/events?state=active&limit=200'),
+    api('/v1/events?state=active&limit=500'),
   ]).then((results) => {
     S.alerts = results[0].alerts || [];
     S.overview = results[1] || {};
