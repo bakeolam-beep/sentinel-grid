@@ -456,8 +456,6 @@ function updateMapStatus(msg, isError = false) {
     el.style.borderColor = 'var(--green)';
   }
 }
-}
-
 function initMap() {
   if (S.map) return;
   if (typeof maplibregl === 'undefined') {
@@ -1304,7 +1302,7 @@ function connectSSE() {
       const m = JSON.parse(ev.data);
       if (m && m.event_id) {
         const idx = S.events.findIndex((e) => e.event_id === m.event_id);
-        if (idx >= 0) S.events[idx] = m else S.events.unshift(m);
+        if (idx >= 0) { S.events[idx] = m; } else { S.events.unshift(m); }
         renderKPI();
         if (S.tab === 'alerts') renderAlertsTab();
         else if (S.tab === 'review') renderReviewTab();
