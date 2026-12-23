@@ -36,6 +36,25 @@ def _make_client(db_file, monkeypatch):
     return TestClient(app)
 
 
+def _make_viewer_client(db_file, monkeypatch):
+    conn = sqlite3.connect(str(db_file), isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+    user_id = str(uuid.uuid4())
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    conn.execute(
+        "INSERT INTO users (user_id, email, password_hash, role, created_at) VALUES (?,?,?,?,?)",
+        (user_id, "viewer@test.local", auth.hash_password("testpw"), "viewer", now))
+    conn.close()
+    client = _make_client(db_file, monkeypatch)
+    client.post("/v1/auth/login",
+                json={"email": "viewer@test.local", "password": "testpw"},
+                headers={"X-Requested-With": "XMLHttpRequest"})
+    return client
+
+
+# --- Existing tests below ---
+
 def test_root_returns_html(tmp_path, monkeypatch):
     db_file = _fresh_db(tmp_path)
     client = _make_client(db_file, monkeypatch)
@@ -103,7 +122,7 @@ def test_index_has_tabs_and_kpi_strip(tmp_path, monkeypatch):
 
 
 def test_app_js_has_three_tab_renderers(tmp_path, monkeypatch):
-    """Verify app.js has three-tab rendering functions."""
+    """app.js has three-tab rendering functions."""
     db_file = _fresh_db(tmp_path)
     client = _make_client(db_file, monkeypatch)
     resp = client.get("/app.js")
@@ -339,14 +358,14 @@ def test_map_status_overlay_present(tmp_path, monkeypatch):
 
 
 def test_app_js_map_error_handler_and_style_fallback(tmp_path, monkeypatch):
-    """app.js contains map.on('error') and style fallback (fiord / inline style)."""
+    """app.js contains map.on('error') and inline style fallback."""
     db_file = _fresh_db(tmp_path)
     client = _make_client(db_file, monkeypatch)
     resp = client.get("/app.js")
     assert resp.status_code == 200
     body = resp.text
     assert "map.on('error'" in body
-    assert "fiord" in body
+    assert "#040a12" in body
     assert "setStyle" in body
 
 
@@ -361,7 +380,7 @@ def test_review_delegation_and_stop_propagation(tmp_path, monkeypatch):
     assert "stopPropagation" in body
 
 
-def test_review_queue_filter_excludes_has_review(tmp_path, monkeypatch):
+def test_review_queue_excludes_has_review(tmp_path, monkeypatch):
     """app.js review queue filter excludes has_review events."""
     db_file = _fresh_db(tmp_path)
     client = _make_client(db_file, monkeypatch)
@@ -369,6 +388,8 @@ def test_review_queue_filter_excludes_has_review(tmp_path, monkeypatch):
     assert resp.status_code == 200
     body = resp.text
     assert "has_review" in body
+    # filter expression: !e.has_review
+    assert "!e.has_review" in body
 
 
 def test_load_all_uses_allsettled_and_limit_500(tmp_path, monkeypatch):
@@ -381,3 +402,118 @@ def test_load_all_uses_allsettled_and_limit_500(tmp_path, monkeypatch):
     assert "Promise.allSettled" in body
     assert "limit=500" in body
 
+
+# --- New cache-busting / vendor / map checks ---
+
+def _fetch_app_js(tmp_path, monkeypatch):
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/app.js")
+    assert resp.status_code == 200
+    return resp.text
+
+
+def _fetch_style_css(tmp_path, monkeypatch):
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/style.css")
+    assert resp.status_code == 200
+    return resp.text
+
+
+def _fetch_index_html(tmp_path, monkeypatch):
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/")
+    assert resp.status_code == 200
+    return resp.text
+
+
+def test_api_helper_handles_object_body_once(tmp_path, monkeypatch):
+    """api() in app.js stringifies object bodies exactly once and sets Content-Type."""
+    body = _fetch_app_js(tmp_path, monkeypatch)
+    # api helper must check typeof body
+    assert "typeof body" in body
+    # and stringify object bodies
+    assert "body = JSON.stringify(body)" in body
+    # and set Content-Type
+    assert "headers['Content-Type'] = headers['Content-Type'] || 'application/json'" in body
+    # no double-stringify pattern: JSON.stringify(JSON.stringify
+    assert "JSON.stringify(JSON.stringify" not in body
+
+
+def test_submit_review_passes_object_body(tmp_path, monkeypatch):
+    """submitReview and the delegated review handler pass object bodies (api stringifies)."""
+    body = _fetch_app_js(tmp_path, monkeypatch)
+    # submitReview passes body: { action, note: ... } (object, not stringified)
+    assert "body: { action" in body
+    # delegated handler passes object body
+    assert "body: { action, note: `operator ${action}` }" in body
+    # no JSON.stringify in those calls
+    # count JSON.stringify occurrences should be exactly 1 (in api helper)
+    assert body.count("JSON.stringify") == 1
+
+
+def test_review_delegation_has_stoppropagation_and_data_action(tmp_path, monkeypatch):
+    """app.js review click delegation uses closest('button[data-action]') and stopPropagation + preventDefault."""
+    body = _fetch_app_js(tmp_path, monkeypatch)
+    assert "closest('button[data-action]')" in body
+    assert "stopPropagation" in body
+    assert "preventDefault" in body
+    assert "btn.dataset.action" in body
+
+
+def test_review_queue_excludes_has_review(tmp_path, monkeypatch):
+    """app.js review queue filter excludes has_review events."""
+    body = _fetch_app_js(tmp_path, monkeypatch)
+    assert "has_review" in body
+    # filter expression: !e.has_review
+    assert "!e.has_review" in body
+
+
+def test_maplibre_local_vendor_referenced(tmp_path, monkeypatch):
+    """index.html references local /vendor/maplibre-gl.js with CDN fallback."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/")
+    assert resp.status_code == 200
+    body = resp.text
+    assert "/vendor/maplibre-gl.js" in body
+    assert "onerror" in body
+    # CSS local vendor reference
+    assert "/vendor/maplibre-gl.css" in body
+
+
+def test_map_fallback_style_and_status(tmp_path, monkeypatch):
+    """app.js contains inline fallback style with #040a12 and map.on('error')."""
+    body = _fetch_app_js(tmp_path, monkeypatch)
+    assert "map.on('error'" in body
+    assert "#040a12" in body
+    assert "setStyle" in body
+    # grid layer
+    assert "addGridLayer" in body
+    # flyTo on select
+    assert "flyTo" in body
+
+
+def test_cache_busting_meta_or_version(tmp_path, monkeypatch):
+    """index.html has cache-busting meta tags or version query params."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/")
+    assert resp.status_code == 200
+    body = resp.text
+    assert "no-cache" in body
+    # version query on app.js and style.css
+    assert "app.js?v=" in body
+    assert "style.css?v=" in body
+
+
+def test_index_has_cache_control_meta(tmp_path, monkeypatch):
+    """index.html includes Cache-Control meta."""
+    db_file = _fresh_db(tmp_path)
+    client = _make_client(db_file, monkeypatch)
+    resp = client.get("/")
+    assert resp.status_code == 200
+    body = resp.text
+    assert 'http-equiv="Cache-Control"' in body

@@ -5,8 +5,11 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Sentinel Grid // GEOINT</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cpath d='M50 5 L95 27 L95 73 L50 95 L5 73 L5 27 Z' fill='none' stroke='%2300f0ff' stroke-width='4'/%3E%3Ccircle cx='50' cy='50' r='18' fill='none' stroke='%2300f0ff' stroke-width='4'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/style.css">
-  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
+  <link rel="stylesheet" href="/style.css?v=20261223a">
+  <link rel="stylesheet" href="/vendor/maplibre-gl.css" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css'">
 </head>
 <body data-view="boot">
   <!-- ONLY TWO direct children of body: #login-view and #feed-view -->
@@ -131,9 +134,8 @@
     <symbol id="icon-x" viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></symbol>
     <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12,7 12,12 15.5,14"/></symbol>
   </svg>
-  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"
-          onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js';s.onerror=function(){console.error('MAP ENGINE UNAVAILABLE - CHECK CONNECTION/CDN');window.__mapCdnFailed=true;};document.head.appendChild(s);"></script>
-  <script src="/app.js"></script>
+  <script src="/vendor/maplibre-gl.js" onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js'"></script>
+  <script src="/app.js?v=20261223a"></script>
   <div id="toast-container"></div>
 </body>
 </html>

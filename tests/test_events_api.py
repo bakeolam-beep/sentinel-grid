@@ -553,6 +553,54 @@ def test_events_limit_500_returns_200(tmp_path, monkeypatch):
         assert isinstance(data['events'], list)
 
 
+
+
+def test_review_browser_like_payload_returns_200(tmp_path, monkeypatch):
+    """POST /v1/events/{id}/review with browser-like headers and JSON body returns 200."""
+    with _analyst_client(tmp_path, monkeypatch) as client:
+        conn = _connect(tmp_path / 'test.db')
+        event_id = _create_event(conn, state='active')
+        conn.close()
+        # browser-like: Content-Type header + json body with note (no double-stringify)
+        resp = client.post(
+            f"/v1/events/{event_id}/review",
+            json={"action": "confirm", "note": "test"},
+            headers={"X-Requested-With": "XMLHttpRequest", "Content-Type": "application/json"},
+        )
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        body = resp.json()
+        assert body['state'] == 'active'
+        conn = _connect(tmp_path / 'test.db')
+        rows = conn.execute(
+            "SELECT action FROM audit_log WHERE target=? AND action='event.review.confirm'",
+            (event_id,)).fetchall()
+        assert len(rows) == 1
+        conn.close()
+
+
+
+def test_review_browser_like_payload_returns_200(tmp_path, monkeypatch):
+    """POST /v1/events/{id}/review with browser-like headers and JSON body returns 200."""
+    with _analyst_client(tmp_path, monkeypatch) as client:
+        conn = _connect(tmp_path / 'test.db')
+        event_id = _create_event(conn, state='active')
+        conn.close()
+        # browser-like: Content-Type header + json body with note (no double-stringify)
+        resp = client.post(
+            f"/v1/events/{event_id}/review",
+            json={"action": "confirm", "note": "test"},
+            headers={"X-Requested-With": "XMLHttpRequest", "Content-Type": "application/json"},
+        )
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        body = resp.json()
+        assert body['state'] == 'active'
+        conn = _connect(tmp_path / 'test.db')
+        rows = conn.execute(
+            "SELECT action FROM audit_log WHERE target=? AND action='event.review.confirm'",
+            (event_id,)).fetchall()
+        assert len(rows) == 1
+        conn.close()
+
 def test_list_events_has_review_flag(tmp_path, monkeypatch):
     """list_events should include has_review boolean for each event."""
     with _analyst_client(tmp_path, monkeypatch) as client:

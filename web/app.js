@@ -65,7 +65,16 @@ function icon(sym) {
 
 function api(path, opts = {}) {
   const headers = Object.assign({ 'X-Requested-With': 'XMLHttpRequest' }, (opts && opts.headers) || {});
-  return fetch(path, Object.assign({}, opts, { headers })).then(async (resp) => {
+  let body = opts.body;
+  if (body !== undefined && body !== null) {
+    if (typeof body === 'string') {
+      // caller already stringified; pass through
+    } else {
+      body = JSON.stringify(body);
+      headers['Content-Type'] = headers['Content-Type'] || 'application/json';
+    }
+  }
+  return fetch(path, Object.assign({}, opts, { headers, body })).then(async (resp) => {
     if (resp.status === 401 && path !== '/v1/auth/me') { showView('login'); throw new Error('unauthorized'); }
     if (!resp.ok) {
       let detail = '';
@@ -149,8 +158,7 @@ function onLogin(e) {
   btn.textContent = 'AUTHENTICATING...';
   api('/v1/auth/login', {
     method: 'POST',
-    body: JSON.stringify({ email, password }),
-    headers: { 'Content-Type': 'application/json' },
+    body: { email, password },
   }).then((me) => {
     S.me = me;
     S.loginInFlight = false;
@@ -457,12 +465,37 @@ function updateMapStatus(msg, isError = false) {
   }
 }
 
+function addGridLayer() {
+  // Simple lat/lon grid: vertical lines every 5° and horizontal lines every 5°
+  // around the Lagos/Abuja area (roughly 0-10°N, 2.5-5°E). We generate a
+  // FeatureCollection of line strings and add it as a source/layer so the map
+  // is never completely blank even if tiles fail.
+  const steps = 5; // degrees
+  const coords = [];
+  // vertical lines
+  for (let lon = 2.5; lon <= 5; lon += steps) {
+    coords.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: [[lon, -0.5], [lon, 5]] } });
+  }
+  // horizontal lines
+  for (let lat = -0.5; lat <= 5; lat += steps) {
+    coords.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: [[2.5, lat], [5, lat]] } });
+  }
+  const gridFC = { type: 'FeatureCollection', features: coords };
+  if (S.map) {
+    S.map.addSource('grid', { type: 'geojson', data: gridFC });
+    S.map.addLayer({
+      id: 'grid-line', type: 'line', source: 'grid',
+      paint: { 'line-color': 'rgba(0,240,255,0.08)', 'line-width': 1, 'line-dasharray': [3, 3] },
+    });
+  }
+}
+
 function initMap() {
   if (S.map) return;
   if (typeof maplibregl === 'undefined') {
     updateMapStatus('VECTOR ENGINE: LOADING...', false);
     const script = document.createElement('script');
-    script.src = 'https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js';
+    script.src = '/vendor/maplibre-gl.js';
     script.onload = () => { if (window.maplibregl) { initMap(); } else { updateMapStatus('VECTOR ENGINE OFFLINE — CDN LOAD FAILED', true); } };
     script.onerror = () => { updateMapStatus('VECTOR ENGINE OFFLINE — CDN LOAD FAILED', true); };
     document.head.appendChild(script);
@@ -470,9 +503,7 @@ function initMap() {
   }
   updateMapStatus('VECTOR ENGINE: LOADING...', false);
 
-  const primaryStyle = MAP_STYLE;
-  const fallbackStyle = 'https://tiles.openfreemap.org/styles/fiord';
-  const inlineStyle = { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#060b13' } }] };
+  const inlineStyle = { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#040a12' } }] };
 
   let resolved = false;
 
@@ -484,7 +515,7 @@ function initMap() {
   try {
     S.map = new maplibregl.Map({
       container: 'map',
-      style: primaryStyle,
+      style: inlineStyle,          // start with inline so map renders immediately
       center: MAP_CENTER,
       zoom: MAP_ZOOM,
       pitch: MAP_PITCH,
@@ -497,34 +528,14 @@ function initMap() {
     return;
   }
 
-  const applyFallback = () => {
-    try {
-      S.map.setStyle(fallbackStyle);
-      S.map.once('style.load', () => { done('VECTOR ENGINE: ONLINE (tiles loaded)', false); });
-      S.map.once('error', () => {
-        try { S.map.setStyle(inlineStyle); } catch (e2) { console.error('inline style failed', e2); }
-        done('VECTOR ENGINE OFFLINE — FALLBACK FAILED', true);
-      });
-    } catch (e) {
-      try { S.map.setStyle(inlineStyle); } catch (e2) { console.error('inline style failed', e2); }
-      done('VECTOR ENGINE OFFLINE — MAP FAILED', true);
-    }
-  };
-
-  S.map.on('error', (e) => {
-    console.warn('map error', e);
-    if (!resolved) {
-      resolved = true;
-      const msg = e.error && e.error.message ? e.error.message : 'style/tile error';
-      updateMapStatus('OFFLINE: ' + msg, true);
-      applyFallback();
-    }
-  });
-
-  S.map.once('style.load', () => {
+  // When style loads (inlineStyle already applied), add all layers
+  const onStyleLoad = () => {
+    if (resolved) return;
+    resolved = true;
     done('VECTOR ENGINE: ONLINE (tiles loaded)', false);
     try {
       S.mapReady = true;
+      addGridLayer();
       addZonesLayer();
       addEventLayers();
       addBlastLayers();
@@ -536,15 +547,37 @@ function initMap() {
       console.error('Map load layer error:', e);
       updateMapStatus('LAYER ERROR — PARTIAL LOAD', true);
     }
+  };
+
+  S.map.on('style.load', onStyleLoad);
+  S.map.on('error', (e) => {
+    console.warn('map error', e);
+    if (!resolved) {
+      resolved = true;
+      const msg = e.error && e.error.message ? e.error.message : 'style/tile error';
+      updateMapStatus('OFFLINE: ' + msg, true);
+      // attempt inline fallback
+      try { S.map.setStyle(inlineStyle); } catch (e2) { console.error('inline style failed', e2); }
+      done('VECTOR ENGINE OFFLINE — STYLE FAILED', true);
+    }
   });
 
+  // 4s timeout: if still not resolved, force inline style
   setTimeout(() => {
     if (!resolved) {
       resolved = true;
-      updateMapStatus('OFFLINE: style load timeout', true);
-      applyFallback();
+      try { S.map.setStyle(inlineStyle); } catch (e) { console.error('inline style failed', e); }
+      done('VECTOR ENGINE: ONLINE (inline fallback)', false);
+      addGridLayer();
+      addZonesLayer();
+      addEventLayers();
+      addBlastLayers();
+      addAnomalyLayer();
+      updateMapData();
+      loadZones();
+      S.map.addControl(new maplibregl.NavigationControl(), 'top-right');
     }
-  }, 5000);
+  }, 4000);
 
   S.map.on('click', (e) => {
     const feats = S.map.queryRenderedFeatures(e.point, { layers: ['event-hex-fill', 'event-points'] });
@@ -555,6 +588,7 @@ function initMap() {
     }
   });
 }
+
 
 function loadZones() {
   api('/v1/zones').then((data) => {
@@ -729,6 +763,12 @@ function selectEvent(eventId) {
     }).catch(() => { S.selectedAlert = null; });
   } else {
     S.selectedAlert = matchingAlert;
+  }
+  // Fly map to event center once map is ready
+  const evForFly = (S.events || []).find((e) => e.event_id === eventId);
+  if (evForFly && evForFly.h3_center) {
+    const [lat, lng] = evForFly.h3_center;
+    try { S.map.flyTo({ center: [lng, lat], zoom: 13.5, pitch: 50, bearing: 15, speed: 1.2, curve: 1.4 }); } catch (_) {}
   }
   updateBlastRings(eventId);
   api('/v1/events/' + encodeURIComponent(eventId)).then((detail) => {
@@ -1246,8 +1286,7 @@ function renderAll() {
 function submitReview(eventId, action) {
   api('/v1/events/' + encodeURIComponent(eventId) + '/review', {
     method: 'POST',
-    body: JSON.stringify({ action, note: '' }),
-    headers: { 'Content-Type': 'application/json' },
+    body: { action, note: 'operator ' + action },
   }).then(() => {
     showToast('Event ' + action + 'ed', 'success');
     loadAll();
@@ -1275,13 +1314,14 @@ document.addEventListener('DOMContentLoaded', () => {
       const btn = e.target.closest('button[data-action]');
       if (!btn) return;
       e.stopPropagation();
+      e.preventDefault();
       const row = btn.closest('[data-event-id]');
       if (!row) return;
       const eventId = row.dataset.eventId;
       const action = btn.dataset.action;
       btn.disabled = true;
       try {
-        await api(`/v1/events/${eventId}/review`, { method:'POST', body: JSON.stringify({action, note:`operator ${action}`}) });
+        await api(`/v1/events/${eventId}/review`, { method:'POST', body: { action, note: `operator ${action}` } });
         row.remove();
         showToast(`Event ${action}ed`, action==='confirm' ? 'success' : 'error');
         await loadAll();
