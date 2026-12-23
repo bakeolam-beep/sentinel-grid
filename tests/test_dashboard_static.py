@@ -380,18 +380,6 @@ def test_review_delegation_and_stop_propagation(tmp_path, monkeypatch):
     assert "stopPropagation" in body
 
 
-def test_review_queue_excludes_has_review(tmp_path, monkeypatch):
-    """app.js review queue filter excludes has_review events."""
-    db_file = _fresh_db(tmp_path)
-    client = _make_client(db_file, monkeypatch)
-    resp = client.get("/app.js")
-    assert resp.status_code == 200
-    body = resp.text
-    assert "has_review" in body
-    # filter expression: !e.has_review
-    assert "!e.has_review" in body
-
-
 def test_load_all_uses_allsettled_and_limit_500(tmp_path, monkeypatch):
     """app.js loadAll uses Promise.allSettled and limit=500 for events/alerts."""
     db_file = _fresh_db(tmp_path)

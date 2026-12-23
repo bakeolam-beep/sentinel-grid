@@ -16,6 +16,14 @@ const BLAST_RADII = {
   flood: [1000, 2500, 4000], weather: [5000, 12000, 20000], protest: [400, 1000, 1800],
   utility: [800, 1800, 3000], health: [400, 1000, 1800], other: [300, 800, 1500],
 };
+const EMPTY_FC = { type: 'FeatureCollection', features: [] };
+const FALLBACK_STYLE = {
+  version: 8,
+  sources: {},
+  layers: [
+    { id: 'bg', type: 'background', paint: { 'background-color': '#040a12' } }
+  ]
+};
 
 /* ---------- state ---------- */
 const S = {
@@ -40,6 +48,7 @@ const S = {
   loginInFlight: false,
   scrubTime: null,
   anomalies: [],
+  usingFallbackStyle: false,
 };
 let mapInitialized = false;
 
@@ -452,70 +461,47 @@ function updateMapStatus(msg, isError = false) {
   const el = $('map-status');
   if (!el) return;
   el.textContent = msg;
-  if (isError) {
-    el.style.display = 'block';
-    el.style.color = 'var(--crimson)';
-    el.style.borderColor = 'var(--crimson)';
-  } else if (msg === 'VECTOR ENGINE: ONLINE (tiles loaded)') {
-    el.style.display = 'none';
-  } else {
-    el.style.display = 'block';
-    el.style.color = 'var(--green)';
-    el.style.borderColor = 'var(--green)';
-  }
+  el.style.display = 'block';
+  el.style.color = isError ? 'var(--crimson)' : 'var(--cyan)';
+  el.style.borderColor = isError ? 'rgba(255,42,85,0.55)' : 'var(--border)';
 }
 
 function addGridLayer() {
-  // Simple lat/lon grid: vertical lines every 5° and horizontal lines every 5°
-  // around the Lagos/Abuja area (roughly 0-10°N, 2.5-5°E). We generate a
-  // FeatureCollection of line strings and add it as a source/layer so the map
-  // is never completely blank even if tiles fail.
-  const steps = 5; // degrees
-  const coords = [];
-  // vertical lines
-  for (let lon = 2.5; lon <= 5; lon += steps) {
-    coords.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: [[lon, -0.5], [lon, 5]] } });
-  }
-  // horizontal lines
-  for (let lat = -0.5; lat <= 5; lat += steps) {
-    coords.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: [[2.5, lat], [5, lat]] } });
-  }
-  const gridFC = { type: 'FeatureCollection', features: coords };
-  if (S.map) {
-    S.map.addSource('grid', { type: 'geojson', data: gridFC });
-    S.map.addLayer({
-      id: 'grid-line', type: 'line', source: 'grid',
-      paint: { 'line-color': 'rgba(0,240,255,0.08)', 'line-width': 1, 'line-dasharray': [3, 3] },
-    });
-  }
+  // Guaranteed graticule grid over Nigeria bbox — replaces the old tiny 5° local grid
+  addGraticuleLayer();
 }
 
 function initMap() {
   if (S.map) return;
   if (typeof maplibregl === 'undefined') {
-    updateMapStatus('VECTOR ENGINE: LOADING...', false);
+    updateMapStatus('VECTOR ENGINE OFFLINE — MAPLIBRE NOT LOADED', true);
+    renderStaticOverlayFallback();
     const script = document.createElement('script');
     script.src = '/vendor/maplibre-gl.js';
-    script.onload = () => { if (window.maplibregl) { initMap(); } else { updateMapStatus('VECTOR ENGINE OFFLINE — CDN LOAD FAILED', true); } };
-    script.onerror = () => { updateMapStatus('VECTOR ENGINE OFFLINE — CDN LOAD FAILED', true); };
+    script.onload = () => {
+      if (window.maplibregl) initMap();
+      else {
+        updateMapStatus('VECTOR ENGINE OFFLINE — MAPLIBRE NOT LOADED', true);
+        renderStaticOverlayFallback();
+      }
+    };
+    script.onerror = () => {
+      updateMapStatus('VECTOR ENGINE OFFLINE — MAPLIBRE NOT LOADED', true);
+      renderStaticOverlayFallback();
+    };
     document.head.appendChild(script);
     return;
   }
   updateMapStatus('VECTOR ENGINE: LOADING...', false);
 
-  const inlineStyle = { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#040a12' } }] };
-
-  let resolved = false;
-
-  const done = (msg2, isError) => {
-    resolved = true;
-    updateMapStatus(msg2, isError);
-  };
+  let styleLoaded = false;
+  let tileErrorCount = 0;
+  const mapInitTime = Date.now();
 
   try {
     S.map = new maplibregl.Map({
       container: 'map',
-      style: inlineStyle,          // start with inline so map renders immediately
+      style: MAP_STYLE,
       center: MAP_CENTER,
       zoom: MAP_ZOOM,
       pitch: MAP_PITCH,
@@ -525,59 +511,56 @@ function initMap() {
   } catch (e) {
     console.error('Map construction failed:', e);
     updateMapStatus('VECTOR ENGINE OFFLINE — MAP CONSTRUCTION FAILED', true);
+    renderStaticOverlayFallback();
     return;
   }
 
-  // When style loads (inlineStyle already applied), add all layers
-  const onStyleLoad = () => {
-    if (resolved) return;
-    resolved = true;
-    done('VECTOR ENGINE: ONLINE (tiles loaded)', false);
+  S.map.on('style.load', () => {
+    styleLoaded = true;
+    S.mapReady = true;
     try {
-      S.mapReady = true;
-      addGridLayer();
-      addZonesLayer();
-      addEventLayers();
-      addBlastLayers();
-      addAnomalyLayer();
+      if (S.usingFallbackStyle) {
+        addBaseGeoLayers();
+        updateMapStatus('VECTOR ENGINE: ONLINE (FALLBACK GRID — OFFLINE TILES)', false);
+      } else {
+        addGridLayer();
+        updateMapStatus('VECTOR ENGINE: ONLINE (BASEMAP)', false);
+      }
+      addAppLayers();
+      addMapControls();
       updateMapData();
       loadZones();
-      S.map.addControl(new maplibregl.NavigationControl(), 'top-right');
+      updateMapLabels();
     } catch (e) {
       console.error('Map load layer error:', e);
       updateMapStatus('LAYER ERROR — PARTIAL LOAD', true);
     }
-  };
+  });
 
-  S.map.on('style.load', onStyleLoad);
   S.map.on('error', (e) => {
     console.warn('map error', e);
-    if (!resolved) {
-      resolved = true;
-      const msg = e.error && e.error.message ? e.error.message : 'style/tile error';
-      updateMapStatus('OFFLINE: ' + msg, true);
-      // attempt inline fallback
-      try { S.map.setStyle(inlineStyle); } catch (e2) { console.error('inline style failed', e2); }
-      done('VECTOR ENGINE OFFLINE — STYLE FAILED', true);
+    tileErrorCount++;
+    // If tiles are failing but the style loaded, switch to the guaranteed
+    // offline grid (land + graticule + hexes) so the basemap is never blank.
+    if (styleLoaded && !S.usingFallbackStyle && tileErrorCount > 12 && (Date.now() - mapInitTime) < 15000) {
+      applyFallbackStyle();
     }
   });
 
-  // 4s timeout: if still not resolved, force inline style
+  // 2500ms timeout: if style did not load (Carto style unreachable), fall back
   setTimeout(() => {
-    if (!resolved) {
-      resolved = true;
-      try { S.map.setStyle(inlineStyle); } catch (e) { console.error('inline style failed', e); }
-      done('VECTOR ENGINE: ONLINE (inline fallback)', false);
-      addGridLayer();
-      addZonesLayer();
-      addEventLayers();
-      addBlastLayers();
-      addAnomalyLayer();
-      updateMapData();
-      loadZones();
-      S.map.addControl(new maplibregl.NavigationControl(), 'top-right');
-    }
-  }, 4000);
+    if (!styleLoaded) applyFallbackStyle();
+  }, 2500);
+
+  S.map.on('load', () => {
+    try { S.map.resize(); } catch (e) {}
+    scheduleUpdateMapLabels();
+  });
+
+  S.map.on('move', scheduleUpdateMapLabels);
+  S.map.on('zoom', scheduleUpdateMapLabels);
+  S.map.on('resize', scheduleUpdateMapLabels);
+  S.map.on('mousemove', (e) => { updateCursorCoords(e); });
 
   S.map.on('click', (e) => {
     const feats = S.map.queryRenderedFeatures(e.point, { layers: ['event-hex-fill', 'event-points'] });
@@ -587,6 +570,247 @@ function initMap() {
       deselectEvent();
     }
   });
+
+function renderStaticOverlayFallback() {
+  const labels = $('map-overlay-labels');
+  if (labels) labels.classList.add('offline-grid');
+  const cc = $('cursor-coords');
+  if (cc) cc.textContent = 'CURSOR: 6.5240\u00b0N, 3.3792\u00b0E \u00b7 ZOOM 9.5';
+}
+
+function makeGraticuleGeoJSON(step, bbox) {
+  const features = [];
+  const minLon = bbox[0], minLat = bbox[1], maxLon = bbox[2], maxLat = bbox[3];
+  for (let lon = Math.ceil(minLon / step) * step; lon <= maxLon + 1e-9; lon += step) {
+    features.push({ type: 'Feature', properties: { deg: lon }, geometry: { type: 'LineString', coordinates: [[lon, minLat], [lon, maxLat]] } });
+  }
+  for (let lat = Math.ceil(minLat / step) * step; lat <= maxLat + 1e-9; lat += step) {
+    features.push({ type: 'Feature', properties: { deg: lat }, geometry: { type: 'LineString', coordinates: [[minLon, lat], [maxLon, lat]] } });
+  }
+  return { type: 'FeatureCollection', features: features };
+}
+
+function addGraticuleLayer() {
+  if (!S.map) return;
+  const bbox = [2.0, 3.5, 15.5, 14.5];
+  if (!S.map.getSource('graticule-minor')) {
+    S.map.addSource('graticule-minor', { type: 'geojson', data: makeGraticuleGeoJSON(0.5, bbox) });
+  }
+  if (!S.map.getLayer('graticule-minor-line')) {
+    S.map.addLayer({
+      id: 'graticule-minor-line', type: 'line', source: 'graticule-minor',
+      paint: { 'line-color': 'rgba(0,240,255,0.10)', 'line-width': 0.6 },
+    });
+  }
+  if (!S.map.getSource('graticule-major')) {
+    S.map.addSource('graticule-major', { type: 'geojson', data: makeGraticuleGeoJSON(1, bbox) });
+  }
+  if (!S.map.getLayer('graticule-major-line')) {
+    S.map.addLayer({
+      id: 'graticule-major-line', type: 'line', source: 'graticule-major',
+      paint: { 'line-color': 'rgba(0,240,255,0.22)', 'line-width': 0.9 },
+    });
+  }
+}
+
+function loadBaseGeoData() {
+  if (!S.map || typeof fetch !== 'function') return;
+  fetch('/vendor/nigeria_adm0.geojson')
+    .then((r) => { if (!r.ok) throw new Error('adm0 http ' + r.status); return r.json(); })
+    .then((fc) => { if (S.map && S.map.getSource('land')) S.map.getSource('land').setData(fc); })
+    .catch(() => {
+      if (window.FALLBACK_GEO && S.map && S.map.getSource('land')) {
+        S.map.getSource('land').setData({ type: 'FeatureCollection', features: [{ type: 'Feature', geometry: window.FALLBACK_GEO.nigeria, properties: {} }] });
+      }
+    });
+  fetch('/vendor/nigeria_adm1.geojson')
+    .then((r) => { if (!r.ok) throw new Error('adm1 http ' + r.status); return r.json(); })
+    .then((fc) => { if (S.map && S.map.getSource('states')) S.map.getSource('states').setData(fc); })
+    .catch(() => { });
+  if (window.FALLBACK_GEO) {
+    if (S.map && S.map.getSource('lagoon')) {
+      S.map.getSource('lagoon').setData({ type: 'FeatureCollection', features: [{ type: 'Feature', geometry: window.FALLBACK_GEO.lagos_lagoon, properties: {} }] });
+    }
+    if (S.map && S.map.getSource('coast')) {
+      S.map.getSource('coast').setData({ type: 'FeatureCollection', features: [{ type: 'Feature', geometry: window.FALLBACK_GEO.lagos_coast, properties: {} }] });
+    }
+  }
+}
+
+function addBaseGeoLayers() {
+  if (!S.map) return;
+  if (!S.map.getSource('land')) S.map.addSource('land', { type: 'geojson', data: EMPTY_FC });
+  if (!S.map.getLayer('land-fill')) {
+    S.map.addLayer({
+      id: 'land-fill', type: 'fill', source: 'land',
+      paint: { 'fill-color': '#0a1c2b', 'fill-opacity': 0.85 },
+    });
+  }
+  if (!S.map.getLayer('land-line')) {
+    S.map.addLayer({
+      id: 'land-line', type: 'line', source: 'land',
+      paint: { 'line-color': '#00f0ff', 'line-opacity': 0.55, 'line-width': 1.2 },
+    });
+  }
+  if (!S.map.getSource('states')) S.map.addSource('states', { type: 'geojson', data: EMPTY_FC });
+  if (!S.map.getLayer('states-line')) {
+    S.map.addLayer({
+      id: 'states-line', type: 'line', source: 'states',
+      paint: { 'line-color': 'rgba(0,240,255,0.18)', 'line-width': 0.6 },
+    });
+  }
+  if (!S.map.getSource('lagoon')) S.map.addSource('lagoon', { type: 'geojson', data: EMPTY_FC });
+  if (!S.map.getLayer('lagoon-fill')) {
+    S.map.addLayer({
+      id: 'lagoon-fill', type: 'fill', source: 'lagoon',
+      paint: { 'fill-color': '#082a3a', 'fill-opacity': 0.6 },
+    });
+  }
+  if (!S.map.getLayer('lagoon-line')) {
+    S.map.addLayer({
+      id: 'lagoon-line', type: 'line', source: 'lagoon',
+      paint: { 'line-color': 'rgba(0,240,255,0.35)', 'line-width': 1 },
+    });
+  }
+  if (!S.map.getSource('coast')) S.map.addSource('coast', { type: 'geojson', data: EMPTY_FC });
+  if (!S.map.getLayer('coast-line')) {
+    S.map.addLayer({
+      id: 'coast-line', type: 'line', source: 'coast',
+      paint: { 'line-color': 'rgba(0,240,255,0.35)', 'line-width': 1 },
+    });
+  }
+  addGridLayer();
+  loadBaseGeoData();
+}
+
+function applyFallbackStyle() {
+  if (!S.map) return;
+  S.usingFallbackStyle = true;
+  try {
+    S.map.setStyle(FALLBACK_STYLE);
+  } catch (e) {
+    console.error('fallback style failed', e);
+    updateMapStatus('VECTOR ENGINE OFFLINE \u2014 STYLE FAILED', true);
+  }
+}
+
+let mapControlsAdded = false;
+function addMapControls() {
+  if (!S.map || mapControlsAdded) return;
+  mapControlsAdded = true;
+  try {
+    S.map.addControl(new maplibregl.NavigationControl(), 'top-right');
+    S.map.addControl(new maplibregl.ScaleControl({ maxWidth: 100, unit: 'metric' }), 'bottom-left');
+  } catch (e) { console.error('map controls failed', e); }
+}
+
+function addAppLayers() {
+  addZonesLayer();
+  addEventLayers();
+  addAnomalyLayer();
+  addSelectedHexLayer();
+  addBlastLayers();
+  addEventPointsLayer();
+}
+
+let mapLabelsRaf = null;
+function scheduleUpdateMapLabels() {
+  if (mapLabelsRaf) return;
+  mapLabelsRaf = requestAnimationFrame(() => {
+    mapLabelsRaf = null;
+    updateMapLabels();
+  });
+}
+
+function updateMapLabels() {
+  const container = $('map-overlay-labels');
+  if (!container || !S.map || !S.mapReady) return;
+  let bounds;
+  try { bounds = S.map.getBounds(); } catch (e) { return; }
+  if (!bounds) return;
+  const west = bounds.getWest(), east = bounds.getEast(), south = bounds.getSouth(), north = bounds.getNorth();
+  if (!isFinite(west) || !isFinite(east) || !isFinite(south) || !isFinite(north)) return;
+  let w = 0, h = 0;
+  try {
+    const canvas = S.map.getCanvas();
+    w = canvas.clientWidth; h = canvas.clientHeight;
+  } catch (e) { return; }
+  if (!w || !h) return;
+  const midLat = (south + north) / 2;
+  const midLon = (west + east) / 2;
+  const seenLon = {};
+  const seenLat = {};
+  let html = '';
+  for (let i = 1; i < 5; i++) {
+    const lon = Math.round((west + (east - west) * (i / 5)) * 4) / 4;
+    if (!seenLon[lon]) {
+      seenLon[lon] = true;
+      let p;
+      try { p = S.map.project([lon, midLat]); } catch (e) { continue; }
+      if (p.x >= 0 && p.x <= w) {
+        html += '<span class="map-label lon" style="left:' + Math.round(p.x) + 'px">' + lon.toFixed(2) + '\u00b0E</span>';
+      }
+    }
+  }
+  for (let i = 1; i < 5; i++) {
+    const lat = Math.round((south + (north - south) * (i / 5)) * 4) / 4;
+    if (!seenLat[lat]) {
+      seenLat[lat] = true;
+      let p;
+      try { p = S.map.project([midLon, lat]); } catch (e) { continue; }
+      if (p.y >= 0 && p.y <= h) {
+        html += '<span class="map-label lat" style="top:' + Math.round(p.y) + 'px">' + lat.toFixed(2) + '\u00b0N</span>';
+      }
+    }
+  }
+  container.innerHTML = html;
+}
+
+function updateCursorCoords(e) {
+  const el = $('cursor-coords');
+  if (!el || !S.map) return;
+  let ll = null;
+  if (e && e.lngLat) ll = e.lngLat;
+  else if (e && e.point) {
+    try { ll = S.map.unproject([e.point.x, e.point.y]); } catch (err) { return; }
+  }
+  if (!ll) return;
+  const lat = ll.lat, lng = ll.lng;
+  let z = 0;
+  try { z = S.map.getZoom(); } catch (err) {}
+  const latTxt = Math.abs(lat).toFixed(4) + '\u00b0' + (lat >= 0 ? 'N' : 'S');
+  const lngTxt = Math.abs(lng).toFixed(4) + '\u00b0' + (lng >= 0 ? 'E' : 'W');
+  el.textContent = 'CURSOR: ' + latTxt + ', ' + lngTxt + ' \u00b7 ZOOM ' + z.toFixed(1);
+}
+
+function addSelectedHexLayer() {
+  if (!S.map) return;
+  if (!S.map.getSource('selected-hex')) S.map.addSource('selected-hex', { type: 'geojson', data: EMPTY_FC });
+  if (!S.map.getLayer('selected-hex-line')) {
+    S.map.addLayer({
+      id: 'selected-hex-line', type: 'line', source: 'selected-hex',
+      paint: { 'line-color': '#00f0ff', 'line-width': 3, 'line-opacity': 0.95 },
+    });
+  }
+}
+
+function addEventPointsLayer() {
+  if (!S.map) return;
+  if (!S.map.getSource('event-points')) S.map.addSource('event-points', { type: 'geojson', data: EMPTY_FC });
+  if (!S.map.getLayer('event-points')) {
+    S.map.addLayer({
+      id: 'event-points', type: 'circle', source: 'event-points',
+      paint: {
+        'circle-radius': ['case', ['==', ['get', 'active'], true], 6, 5],
+        'circle-color': ['match', ['get', 'severity'], 'critical', '#ff2a55', 'high', '#ffaa00', '#64748b'],
+        'circle-opacity': 0.95,
+        'circle-stroke-width': 1.5,
+        'circle-stroke-color': '#04060A',
+      },
+    });
+  }
+}
+
 }
 
 
