@@ -561,3 +561,60 @@ def test_events_kpi_uses_overview_events_active(tmp_path, monkeypatch):
     assert "events_active" in body, \
         "node-count/EVENTS must read overview.events_active, not list length"
 
+
+# --- MapLibre paint / graticule / labels / error throttle tests ---
+
+def test_no_css_var_in_maplibre_paint(tmp_path, monkeypatch):
+    """app.js defines MAP_COLORS and contains no CSS var() in any MapLibre paint string."""
+    body = _fetch_app_js(tmp_path, monkeypatch)
+    assert "MAP_COLORS" in body, "MAP_COLORS const must exist"
+    assert "var(--amber)" not in body, "var(--amber) must not appear in app.js"
+    # no CSS var() in paint property lines
+    for line in body.splitlines():
+        if ("line-color" in line or "fill-color" in line or "circle-color" in line
+                or "text-color" in line or "circle-stroke-color" in line):
+            assert "var(--" not in line, f"CSS var() in paint: {line.strip()}"
+
+
+def test_blast_match_has_default_and_literal_colors(tmp_path, monkeypatch):
+    """blast-fill uses a valid match expression with literal rgba colors and a default."""
+    body = _fetch_app_js(tmp_path, monkeypatch)
+    assert "'rgba(0,0,0,0)'" in body or '"rgba(0,0,0,0)"' in body, \
+        "blast match must include transparent default 'rgba(0,0,0,0)'"
+    assert "'match', ['get', 'ring']" in body or "'match',['get','ring']" in body, \
+        "blast fill must use match on ring property"
+    # no var(--) in blast paint section
+    blast_idx = body.find("addBlastLayers")
+    blast_section = body[blast_idx:blast_idx + 1500] if blast_idx >= 0 else ""
+    assert "var(--" not in blast_section, "no CSS var() in blast layers"
+
+
+def test_graticule_adaptive_function(tmp_path, monkeypatch):
+    """app.js contains graticuleStepForZoom and re-sets graticule source data on move."""
+    body = _fetch_app_js(tmp_path, monkeypatch)
+    assert "graticuleStepForZoom" in body, "adaptive graticule step function required"
+    assert "updateGraticule" in body, "updateGraticule function required"
+    assert "setData" in body, "setData for graticule source required"
+    assert "moveend" in body or "zoomend" in body, "map move/zoom end handlers required"
+
+
+def test_selected_place_label_and_labels_overlay(tmp_path, monkeypatch):
+    """index.html contains selected-place-label element and app.js renders it."""
+    # Read index.html directly from filesystem (no DB needed for static check)
+    idx_path = Path(__file__).resolve().parent.parent / "web" / "index.html"
+    body_idx = idx_path.read_text(encoding="utf-8")
+    body = _fetch_app_js(tmp_path, monkeypatch)
+    assert "selected-place-label" in body_idx, \
+        "index.html must contain #selected-place-label element"
+    assert "renderSelectedPlaceLabel" in body, \
+        "app.js must implement renderSelectedPlaceLabel"
+    assert "updateMapLabels" in body, "updateMapLabels required"
+    assert ".project(" in body or "S.map.project" in body, "map.project used for label placement"
+
+
+def test_map_error_throttle(tmp_path, monkeypatch):
+    """app.js throttles map error logging with a seen-message set."""
+    body = _fetch_app_js(tmp_path, monkeypatch)
+    assert "seenMapErrors" in body, "seenMapErrors Set for throttling required"
+    assert "seenMapErrors.has" in body, "error handler must dedupe via seenMapErrors.has"
+

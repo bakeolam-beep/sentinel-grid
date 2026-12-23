@@ -47,7 +47,9 @@
     <svg id="target-reticle" class="target-reticle" style="display:none;"></svg>
     <div id="map-container">
     <!-- map overlay: labels, cursor coords, center reticle -->
-    <div id="map-overlay-labels" class="map-labels" style="position:absolute;inset:0;pointer-events:none;z-index:5;"></div>
+    <div id="map-overlay-labels" class="map-labels" style="position:absolute;inset:0;pointer-events:none;z-index:5;">
+      <div id="selected-place-label" style="position:absolute;pointer-events:none;display:none;background:rgba(4,10,18,0.9);color:#00f0ff;border:1px solid #00f0ff;padding:2px 6px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;border-radius:3px;"></div>
+    </div>
     <div id="cursor-coords" class="cursor-coords" style="position:absolute;right:12px;bottom:56px;font-family:var(--font-mono);font-size:10px;color:var(--cyan);pointer-events:none;"></div>
     <svg id="map-center-reticle" class="map-center-reticle" style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:24px;height:24px;z-index:45;pointer-events:none;display:none;stroke:var(--cyan);stroke-width:1.5;fill:none;"></svg>
 

@@ -17,11 +17,21 @@ const BLAST_RADII = {
   utility: [800, 1800, 3000], health: [400, 1000, 1800], other: [300, 800, 1500],
 };
 const EMPTY_FC = { type: 'FeatureCollection', features: [] };
+/* Literal color constants for MapLibre paint properties — CSS var() is invalid in MapLibre API calls */
+const MAP_COLORS = {
+  cyan: '#00f0ff', cyanDim: 'rgba(0,240,255,0.10)', cyanMid: 'rgba(0,240,255,0.22)',
+  crimson: '#ff2a55', amber: '#ffaa00', green: '#00ff88',
+  alert: '#f43f5e', warning: '#f59e0b', success: '#10b981', signal: '#38bdf8',
+  fire: '#ef4444', accident: '#f97316', security: '#dc2626', protest: '#a855f7',
+  utility: '#eab308', flood: '#3b82f6', weather: '#38bdf8', health: '#10b981',
+  other: '#64748b', muted: '#64748b', text: '#d1d5db', border: '#1e3a4a',
+  bg: '#040a12', dark: '#0a1c2b', lagoon: '#082a3a',
+};
 const FALLBACK_STYLE = {
   version: 8,
   sources: {},
   layers: [
-    { id: 'bg', type: 'background', paint: { 'background-color': '#040a12' } }
+    { id: 'bg', type: 'background', paint: { 'background-color': MAP_COLORS.bg } }
   ]
 };
 
@@ -464,14 +474,15 @@ function drawRadarFrame() {
 
 /* ---------- map ---------- */
 let fallbackTried = false;
+const seenMapErrors = new Set();
 
 function updateMapStatus(msg, isError = false) {
   const el = $('map-status');
   if (!el) return;
   el.textContent = msg;
   el.style.display = 'block';
-  el.style.color = isError ? 'var(--crimson)' : 'var(--cyan)';
-  el.style.borderColor = isError ? 'rgba(255,42,85,0.55)' : 'var(--border)';
+  el.style.color = isError ? MAP_COLORS.crimson : MAP_COLORS.cyan;
+  el.style.borderColor = isError ? MAP_COLORS.crimson : MAP_COLORS.border;
 }
 
 function addGridLayer() {
@@ -612,12 +623,12 @@ function addMapControls() {
 let appLayersAdded = false;
 function addAppLayers() {
   if (!S.map) return;
-  addZonesLayer();
-  addEventLayers();
-  addAnomalyLayer();
-  addSelectedHexLayer();
-  addBlastLayers();
-  addEventPointsLayer();
+  try { addZonesLayer(); } catch (e) { console.error('zones layer failed', e); }
+  try { addEventLayers(); } catch (e) { console.error('event layers failed', e); }
+  try { addAnomalyLayer(); } catch (e) { console.error('anomaly layer failed', e); }
+  try { addSelectedHexLayer(); } catch (e) { console.error('selected hex layer failed', e); }
+  try { addBlastLayers(); } catch (e) { console.error('blast layers failed', e); }
+  try { addEventPointsLayer(); } catch (e) { console.error('event points layer failed', e); }
   appLayersAdded = true;
 }
 
@@ -641,14 +652,29 @@ function renderStaticOverlayFallback() {
   if (cc) cc.textContent = 'CURSOR: 6.5240\u00b0N, 3.3792\u00b0E \u00b7 ZOOM 9.5';
 }
 
-function makeGraticuleGeoJSON(step, bbox) {
+function graticuleStepForZoom(z) {
+  if (z >= 15) return 0.001;
+  if (z >= 13) return 0.005;
+  if (z >= 11) return 0.01;
+  if (z >= 9) return 0.05;
+  if (z >= 7) return 0.1;
+  return 0.5;
+}
+
+function makeGraticuleGeoJSON(step, bbox, maxLines = 200) {
   const features = [];
   const minLon = bbox[0], minLat = bbox[1], maxLon = bbox[2], maxLat = bbox[3];
-  for (let lon = Math.ceil(minLon / step) * step; lon <= maxLon + 1e-9; lon += step) {
+  const startLon = Math.ceil(minLon / step) * step;
+  const startLat = Math.ceil(minLat / step) * step;
+  let count = 0;
+  for (let lon = startLon; lon <= maxLon + 1e-9 && count < maxLines; lon += step) {
     features.push({ type: 'Feature', properties: { deg: lon }, geometry: { type: 'LineString', coordinates: [[lon, minLat], [lon, maxLat]] } });
+    count++;
   }
-  for (let lat = Math.ceil(minLat / step) * step; lat <= maxLat + 1e-9; lat += step) {
+  count = 0;
+  for (let lat = startLat; lat <= maxLat + 1e-9 && count < maxLines; lat += step) {
     features.push({ type: 'Feature', properties: { deg: lat }, geometry: { type: 'LineString', coordinates: [[minLon, lat], [maxLon, lat]] } });
+    count++;
   }
   return { type: 'FeatureCollection', features: features };
 }
@@ -673,6 +699,26 @@ function addGraticuleLayer() {
       id: 'graticule-major-line', type: 'line', source: 'graticule-major',
       paint: { 'line-color': 'rgba(0,240,255,0.22)', 'line-width': 0.9 },
     });
+  }
+  updateGraticule();
+}
+
+function updateGraticule() {
+  if (!S.map || !S.mapReady) return;
+  try {
+    const z = S.map.getZoom();
+    const step = graticuleStepForZoom(z);
+    const bounds = S.map.getBounds();
+    if (!bounds) return;
+    const bbox = [bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()];
+    const minorData = makeGraticuleGeoJSON(step, bbox);
+    const majorData = makeGraticuleGeoJSON(step * 5, bbox);
+    const minorSrc = S.map.getSource('graticule-minor');
+    const majorSrc = S.map.getSource('graticule-major');
+    if (minorSrc) minorSrc.setData(minorData);
+    if (majorSrc) majorSrc.setData(majorData);
+  } catch (e) {
+    console.error('graticule update failed', e);
   }
 }
 
@@ -742,7 +788,11 @@ function initMap() {
   });
 
   S.map.on('error', (e) => {
-    console.warn('map error', e);
+    const msg = 'map error ' + ((e && (e.error ? (e.error.message || e.error) : e)) || e);
+    if (!seenMapErrors.has(msg)) {
+      seenMapErrors.add(msg);
+      console.warn(msg);
+    }
     tileErrorCount++;
     if (tileErrorCount > 12 && styleLoaded && !S.usingFallbackStyle && (Date.now() - mapInitTime) < 15000) {
       applyFallbackStyle();
@@ -768,6 +818,8 @@ function initMap() {
   S.map.on('move', scheduleUpdateMapLabels);
   S.map.on('zoom', scheduleUpdateMapLabels);
   S.map.on('resize', scheduleUpdateMapLabels);
+  S.map.on('moveend', () => { scheduleUpdateMapLabels(); updateGraticule(); });
+  S.map.on('zoomend', () => { scheduleUpdateMapLabels(); updateGraticule(); });
 
   S.map.on('mousemove', (e) => {
     let ll = null;
@@ -819,26 +871,51 @@ function updateMapLabels() {
     w = canvas.clientWidth; h = canvas.clientHeight;
   } catch (e) { return; }
   if (!w || !h) return;
-  const midLat = (south + north) / 2;
-  const midLon = (west + east) / 2;
+  let z = 0;
+  try { z = S.map.getZoom(); } catch (e) { return; }
+  const step = graticuleStepForZoom(z);
+  const decimals = step < 0.01 ? 4 : (step < 0.1 ? 3 : 2);
   let html = '';
-  for (let i = 1; i < 5; i++) {
-    const lon = Math.round((west + (east - west) * (i / 5)) * 4) / 4;
+  // Lon ticks along top edge (inside view), Lat ticks along left edge
+  for (let i = 0; i <= 6; i++) {
+    const lon = Math.round((west + (east - west) * (i / 6)) * Math.pow(10, decimals)) / Math.pow(10, decimals);
     let p;
-    try { p = S.map.project([lon, midLat]); } catch (e) { continue; }
+    try { p = S.map.project([lon, north]); } catch (e) { continue; }
     if (p && p.x >= 0 && p.x <= w) {
-      html += '<span class="map-label lon" style="left:' + Math.round(p.x) + 'px">' + lon.toFixed(2) + '\u00b0' + (lon >= 0 ? 'E' : 'W') + '</span>';
+      html += '<span class="map-label lon" style="left:' + Math.round(p.x) + 'px;top:' + Math.round(p.y) + 'px;">' + lon.toFixed(decimals) + '\u00b0' + (lon >= 0 ? 'E' : 'W') + '</span>';
     }
   }
-  for (let i = 1; i < 5; i++) {
-    const lat = Math.round((south + (north - south) * (i / 5)) * 4) / 4;
+  for (let i = 0; i <= 6; i++) {
+    const lat = Math.round((south + (north - south) * (i / 6)) * Math.pow(10, decimals)) / Math.pow(10, decimals);
     let p;
-    try { p = S.map.project([midLon, lat]); } catch (e) { continue; }
+    try { p = S.map.project([west, lat]); } catch (e) { continue; }
     if (p && p.y >= 0 && p.y <= h) {
-      html += '<span class="map-label lat" style="top:' + Math.round(p.y) + 'px">' + lat.toFixed(2) + '\u00b0' + (lat >= 0 ? 'N' : 'S') + '</span>';
+      html += '<span class="map-label lat" style="left:' + Math.round(p.x) + 'px;top:' + Math.round(p.y) + 'px;">' + lat.toFixed(decimals) + '\u00b0' + (lat >= 0 ? 'N' : 'S') + '</span>';
     }
   }
   container.innerHTML = html;
+  renderSelectedPlaceLabel();
+}
+
+let selectedPlaceLabelEl = null;
+
+function renderSelectedPlaceLabel() {
+  if (!selectedPlaceLabelEl) selectedPlaceLabelEl = $('selected-place-label');
+  if (!selectedPlaceLabelEl) return;
+  if (!S.selectedId || !S.map || !S.mapReady) { selectedPlaceLabelEl.style.display = 'none'; return; }
+  const ev = (S.events || []).find((e) => e.event_id === S.selectedId);
+  if (!ev) { if (selectedPlaceLabelEl) selectedPlaceLabelEl.style.display = 'none'; return; }
+  const brief = ev.brief && ev.brief.place ? ev.brief.place : 'Coordinates: ' + (ev.h3_center ? ev.h3_center.join(', ') : '');
+  let ll = null;
+  try { ll = S.map.project(ev.h3_center ? [ev.h3_center[1], ev.h3_center[0]] : [0, 0]); } catch (e) {}
+  if (ll && ll.x >= 0 && ll.x <= window.innerWidth && ll.y >= 0 && ll.y <= window.innerHeight) {
+    selectedPlaceLabelEl.style.left = Math.round(ll.x) + 'px';
+    selectedPlaceLabelEl.style.top = Math.round(ll.y) + 'px';
+    selectedPlaceLabelEl.textContent = brief;
+    selectedPlaceLabelEl.style.display = '';
+  } else {
+    selectedPlaceLabelEl.style.display = 'none';
+  }
 }
 
 function updateCursorCoords(e) {
@@ -982,8 +1059,11 @@ function addBlastLayers() {
       id: 'blast-fill', type: 'fill', source: 'blast-rings',
       paint: {
         'fill-color': [
-          'case', ['==', ['get', 'ring'], 'hot'], 'rgba(255,42,85,0.18)',
-          'rgba(255,170,0,0.08)', 'rgba(0,240,255,0)',
+          'match', ['get', 'ring'],
+          'hot', 'rgba(255,42,85,0.20)',
+          'evac', 'rgba(255,170,0,0.10)',
+          'safe', 'rgba(0,240,255,0.05)',
+          'rgba(0,0,0,0)',
         ],
         'fill-opacity': 1,
       },
@@ -993,9 +1073,15 @@ function addBlastLayers() {
     S.map.addLayer({
       id: 'blast-line', type: 'line', source: 'blast-rings',
       paint: {
-        'line-color': ['case', ['==', ['get', 'ring'], 'hot'], '#ff2a55', '#ffaa00', '#00f0ff'],
+        'line-color': [
+          'match', ['get', 'ring'],
+          'hot', MAP_COLORS.crimson,
+          'evac', MAP_COLORS.amber,
+          'safe', MAP_COLORS.cyan,
+          MAP_COLORS.cyan,
+        ],
         'line-width': 1.5,
-        'line-dasharray': ['case', ['==', ['get', 'ring'], 'hot'], [], [3, 3], [3, 3]],
+        'line-dasharray': [3, 3],
       },
     });
   }
@@ -1025,7 +1111,7 @@ function updateBlastRings(eventId) {
   const radii = BLAST_RADII[feat.category] || [300, 800];
   const feats = [
     { type: 'Feature', geometry: createGeoJSONCircle([lat, lng], radii[0]), properties: { ring: 'hot' } },
-    { type: 'Feature', geometry: createGeoJSONCircle([lat, lng], radii[1]), properties: { ring: 'caution' } },
+    { type: 'Feature', geometry: createGeoJSONCircle([lat, lng], radii[1]), properties: { ring: 'evac' } },
     { type: 'Feature', geometry: createGeoJSONCircle([lat, lng], radii[2]), properties: { ring: 'safe' } },
   ];
   S.map.getSource('blast-rings').setData({ type: 'FeatureCollection', features: feats });
@@ -1067,6 +1153,7 @@ function selectEvent(eventId) {
     try { S.map.flyTo({ center: [lng, lat], zoom: 13.5, pitch: 50, bearing: 15, speed: 1.2, curve: 1.4 }); } catch (_) {}
   }
   updateBlastRings(eventId);
+  renderSelectedPlaceLabel();
   api('/v1/events/' + encodeURIComponent(eventId)).then((detail) => {
     S.selectedDetail = detail;
     renderDossier(detail);
@@ -1078,6 +1165,7 @@ function deselectEvent() {
   S.selectedDetail = null;
   document.querySelectorAll('.alert-row.selected').forEach((el) => el.classList.remove('selected'));
   document.querySelectorAll('.review-row.selected').forEach((el) => el.classList.remove('selected'));
+  if (selectedPlaceLabelEl) selectedPlaceLabelEl.style.display = 'none';
   if (S.mapReady && S.map.getSource('blast-rings')) {
     S.map.getSource('blast-rings').setData({ type: 'FeatureCollection', features: [] });
   }
@@ -1268,7 +1356,7 @@ function computeSpoofAudit(signals) {
 }
 
 function renderSpoofAudit(audit) {
-  const barColor = audit.badge === 'SUSPECTED SPOOF' ? 'var(--crimson)' : 'var(--green)';
+  const barColor = audit.badge === 'SUSPECTED SPOOF' ? MAP_COLORS.crimson : MAP_COLORS.green;
   let html = '<div class="section-label">SPOOF AUDIT</div><div class="audit-bars">';
   html += '<div class="audit-bar"><span class="audit-label">VELOCITY</span>';
   html += '<div class="audit-track"><div class="audit-fill" style="width:' + (audit.velocity * 100) + '%;background:' + barColor + '"></div></div></div>';
@@ -1289,7 +1377,7 @@ function renderKnowledgeGraph(detail) {
   if (!origins.length && !signals.length) return '';
   const cx = 200, cy = 160, r0 = 30;
   let svg = '<svg class="kg-svg" viewBox="0 0 400 320" xmlns="http://www.w3.org/2000/svg">';
-  const sourceColors = { report: 'var(--cyan)', rss: 'var(--amber)', weather: 'var(--green)', official: 'var(--crimson)', sensor: '#818cf8', other: 'var(--text-muted)' };
+  const sourceColors = { report: MAP_COLORS.cyan, rss: MAP_COLORS.amber, weather: MAP_COLORS.green, official: MAP_COLORS.crimson, sensor: '#818cf8', other: MAP_COLORS.muted };
   const originNodes = origins.slice(0, 4);
   const signalNodes = signals.slice(0, 6);
   const oAngStep = (Math.PI * 2) / Math.max(1, originNodes.length);
@@ -1303,7 +1391,7 @@ function renderKnowledgeGraph(detail) {
     const st = (o.source_types && o.source_types[0]) || 'other';
     const col = sourceColors[st] || sourceColors.other;
     svg += '<circle cx="' + ox + '" cy="' + oy + '" r="18" fill="' + col + '" opacity="0.3" stroke="' + col + '" stroke-width="1"/>';
-    svg += '<text x="' + ox + '" y="' + oy + '" text-anchor="middle" font-size="8" fill="var(--text)" font-family="var(--font-mono)">' + escapeHtml(st.toUpperCase()) + '</text>';
+    svg += '<text x="' + ox + '" y="' + oy + '" text-anchor="middle" font-size="8" fill="' + MAP_COLORS.text + '" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">' + escapeHtml(st.toUpperCase()) + '</text>';
     svg += '<line x1="' + cx + '" y1="' + cy + '" x2="' + ox + '" y2="' + oy + '" stroke="rgba(0,240,255,0.4)" stroke-width="1"/>';
   });
   signalNodes.forEach((s, i) => {
@@ -1313,10 +1401,10 @@ function renderKnowledgeGraph(detail) {
     const st = s.source_type || 'other';
     const col = sourceColors[st] || sourceColors.other;
     svg += '<circle cx="' + sx + '" cy="' + sy + '" r="12" fill="' + col + '" opacity="0.25" stroke="' + col + '" stroke-width="1" data-sig="' + escapeHtml(s.signal_id || '') + '"/>';
-    svg += '<text x="' + sx + '" y="' + sy + '" text-anchor="middle" font-size="7" fill="var(--text)" font-family="var(--font-mono)">' + escapeHtml((s.signal_id || 'sig').slice(0, 6)) + '</text>';
+    svg += '<text x="' + sx + '" y="' + sy + '" text-anchor="middle" font-size="7" fill="' + MAP_COLORS.text + '" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">' + escapeHtml((s.signal_id || 'sig').slice(0, 6)) + '</text>';
   });
-  svg += '<circle cx="' + cx + '" cy="' + cy + '" r="' + r0 + '" fill="rgba(0,240,255,0.08)" stroke="var(--cyan)" stroke-width="1.5"/>';
-  svg += '<text x="' + cx + '" y="' + (cy + 4) + '" text-anchor="middle" font-size="9" fill="var(--cyan)" font-family="var(--font-mono)">' + escapeHtml((detail.event?.event_id || '').slice(0, 8)) + '</text>';
+  svg += '<circle cx="' + cx + '" cy="' + cy + '" r="' + r0 + '" fill="rgba(0,240,255,0.08)" stroke="' + MAP_COLORS.cyan + '" stroke-width="1.5"/>';
+  svg += '<text x="' + cx + '" y="' + (cy + 4) + '" text-anchor="middle" font-size="9" fill="' + MAP_COLORS.cyan + '" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">' + escapeHtml((detail.event?.event_id || '').slice(0, 8)) + '</text>';
   svg += '</svg>';
   return '<div class="section-label">KNOWLEDGE GRAPH</div><div class="kg-wrap">' + svg + '</div>';
 }
@@ -1351,7 +1439,7 @@ function addAnomalyLayer() {
   if (!S.map.getLayer('anomaly-line')) {
     S.map.addLayer({
       id: 'anomaly-line', type: 'line', source: 'anomalies',
-      paint: { 'line-color': 'var(--amber)', 'line-width': 1.5, 'line-dasharray': [3, 3] },
+      paint: { 'line-color': MAP_COLORS.amber, 'line-width': 1.5, 'line-dasharray': [3, 3] },
     });
   }
 }
@@ -1411,12 +1499,12 @@ function updateChronoCursor(pct) {
   if (!cursor) return;
   if (pct >= 100 || S.scrubTime === null) {
     cursor.textContent = 'LIVE T-0s';
-    cursor.style.color = 'var(--green)';
+    cursor.style.color = MAP_COLORS.green;
   } else {
     const t = new Date(S.scrubTime.replace('Z', '+00:00'));
     const pad = (n) => (n < 10 ? '0' + n : String(n));
     cursor.textContent = 'CURSOR ' + pad(t.getUTCHours()) + ':' + pad(t.getUTCMinutes()) + ':' + pad(t.getUTCSeconds()) + 'Z';
-    cursor.style.color = 'var(--amber)';
+    cursor.style.color = MAP_COLORS.amber;
   }
 }
 
