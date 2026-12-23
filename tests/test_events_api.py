@@ -377,10 +377,41 @@ def test_review_merged_event_400(tmp_path, monkeypatch):
         event_id = _create_event(conn, state="merged")
         conn.close()
         resp = client.post(f"/v1/events/{event_id}/review",
-                           json={"action": "reject"},
-                           headers={"X-Requested-With": "XMLHttpRequest"})
+                            json={"action": "reject"},
+                            headers={"X-Requested-With": "XMLHttpRequest"})
         assert resp.status_code == 400
         assert resp.json()["code"] == "event_not_reviewable"
+
+
+def test_get_event_detail_brief_parsed_place(tmp_path, monkeypatch):
+    """GET /v1/events/{id} must return event.brief as a parsed dict with place."""
+    with _analyst_client(tmp_path, monkeypatch) as client:
+        conn = _connect(tmp_path / "test.db")
+        import uuid as _uuid
+        event_id = str(_uuid.uuid4())
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        brief = json.dumps({"place": "Aboncourt-sur-Seille, Moselle, Grand Est",
+                            "signal_count": 1, "origin_count": 1, "origins": []})
+        conn.execute(
+            "INSERT INTO events (event_id, version, tenant_id, category, severity, "
+            "confidence, h3_r8, h3_r7, location_precision, brief, state, "
+            "first_seen_at, last_updated_at) VALUES (?, 1, 'local', 'fire', 'high', 0.5, "
+            "'88589c9847fffff', '87589c984ffffff', 'exact', ?, 'active', ?, ?)",
+            (event_id, brief, now, now))
+        conn.execute(
+            "INSERT INTO event_index (event_id, current_version, tenant_id, category, "
+            "severity, confidence, h3_r7, state, first_seen_at, last_updated_at) "
+            "VALUES (?, 1, 'local', 'fire', 'high', 0.5, '87589c984ffffff', 'active', ?, ?)",
+            (event_id, now, now))
+        conn.commit()
+        conn.close()
+        resp = client.get(f"/v1/events/{event_id}")
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert "event" in body
+        ev = body["event"]
+        assert isinstance(ev["brief"], dict), "brief must be parsed into a dict"
+        assert ev["brief"]["place"] == "Aboncourt-sur-Seille, Moselle, Grand Est"
 
 
 def test_review_can_be_repeated_to_change_state(tmp_path, monkeypatch):

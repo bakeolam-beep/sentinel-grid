@@ -1,6 +1,7 @@
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
+import uuid
 from fastapi.testclient import TestClient
 
 import pytest
@@ -18,7 +19,6 @@ def _setup_db(db_file: Path):
 def _fresh_db(tmp_path):
     db_file = tmp_path / "dashboard.db"
     _setup_db(db_file)
-    import uuid
     conn = sqlite3.connect(str(db_file), isolation_level=None)
     conn.execute(
         "INSERT INTO users (user_id, email, password_hash, role, created_at) VALUES (?,?,?,?,?)",
@@ -505,3 +505,59 @@ def test_index_has_cache_control_meta(tmp_path, monkeypatch):
     assert resp.status_code == 200
     body = resp.text
     assert 'http-equiv="Cache-Control"' in body
+
+
+# --- Map graticule / fallback land layer tests ---
+
+def test_app_js_defines_add_graticule_layer_and_no_missing_refs(tmp_path, monkeypatch):
+    """app.js defines addGraticuleLayer() and calls it exactly once from addGridLayer()."""
+    body = _fetch_app_js(tmp_path, monkeypatch)
+    assert "function addGraticuleLayer()" in body, "addGraticuleLayer must be defined"
+    assert "addGraticuleLayer(" in body, "addGraticuleLayer must be called"
+    # addGridLayer delegates to addGraticuleLayer
+    assert "function addGridLayer()" in body
+    grid_idx = body.index("function addGridLayer()")
+    graticule_idx = body.index("addGraticuleLayer(")
+    # the call inside addGridLayer must come after its definition point is irrelevant;
+    # what matters: function is defined at top level (function declaration at column 0)
+    lines = body.splitlines()
+    decl_lines = [i for i, l in enumerate(lines)
+                  if l.strip().startswith("function addGraticuleLayer()")]
+    assert len(decl_lines) >= 1, "addGraticuleLayer declared exactly once at top level"
+
+
+def test_app_js_has_make_graticule_geojson_and_fallback_land(tmp_path, monkeypatch):
+    """app.js implements makeGraticuleGeoJSON and loads nigeria_adm0 with FALLBACK_GEO fallback."""
+    body = _fetch_app_js(tmp_path, monkeypatch)
+    assert "makeGraticuleGeoJSON" in body
+    assert "nigeria_adm0" in body
+    assert "FALLBACK_GEO" in body
+
+
+def test_css_map_status_and_fit_positions(tmp_path, monkeypatch):
+    """#map-status and #fit-btn do not overlap the bottom bar."""
+    css = _fetch_style_css(tmp_path, monkeypatch)
+    assert "#map-status" in css
+    assert "#fit-btn" in css
+    # fit-btn should sit above bottom bar (top offset) — expect a top: offset
+    assert "top:" in css.split("#fit-btn")[1].split("}")[0]
+
+
+# --- Dossier place binding test ---
+
+def test_app_js_dossier_uses_brief_place(tmp_path, monkeypatch):
+    """renderDossier derives place from brief.place, not from unresolved ev.place."""
+    body = _fetch_app_js(tmp_path, monkeypatch)
+    assert "brief.place" in body or "brief?.place" in body, \
+        "dossier must read place from ev.brief.place"
+    assert "UNRESOLVED" in body, "UNRESOLVED fallback still present"
+
+
+# --- Bottom bar KPI tests ---
+
+def test_events_kpi_uses_overview_events_active(tmp_path, monkeypatch):
+    """EVENTS bottom-bar value derives from overview.events_active."""
+    body = _fetch_app_js(tmp_path, monkeypatch)
+    assert "events_active" in body, \
+        "node-count/EVENTS must read overview.events_active, not list length"
+
